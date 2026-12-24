@@ -2,7 +2,7 @@
 use super::super::stream::Live;
 use super::follow::{clear_later, follow, too_long, Begin};
 use super::streams::{About, Stream};
-use super::tools::{self, Adds, Go, Paused, Sent, Where};
+use super::tools::{self, Paused, Sent};
 use super::*;
 
 /// The most that goes with a message.
@@ -31,7 +31,7 @@ pub(super) struct Ask {
 }
 
 /// The same, checked.
-pub(in super::super) struct Message {
+struct Message {
     /// `None`: a new one.
     chat: Option<String>,
     assistant: String,
@@ -39,7 +39,11 @@ pub(in super::super) struct Message {
     text: Option<String>,
     files: Vec<String>,
     model: Option<String>,
-    adds: Adds,
+    skills: Vec<String>,
+    sources: Vec<String>,
+    web: Option<bool>,
+    code: Option<bool>,
+    images: Option<bool>,
     /// The new chat asks before every tool.
     ask: bool,
     /// The turn it answers again.
@@ -88,14 +92,11 @@ impl Message {
             text,
             files,
             model: ask.model.map(named).transpose()?,
-            adds: Adds {
-                skills: ids(ask.skills, SKILLS)?,
-                sources: ids(ask.sources, SOURCES)?,
-                web: ask.web,
-                code: ask.code,
-                images: ask.images,
-                files: Vec::new(),
-            },
+            skills: ids(ask.skills, SKILLS)?,
+            sources: ids(ask.sources, SOURCES)?,
+            web: ask.web,
+            code: ask.code,
+            images: ask.images,
             ask: ask.ask == Some(true),
             turn: ask.turn,
         })
@@ -110,17 +111,16 @@ impl Message {
             "file_names": turn.user.files, "history": earlier, "stream": true,
             "tool_call_policy": policy.wire(),
         });
-        let adds = &self.adds;
         let some = |ids: &[String]| (!ids.is_empty()).then(|| json!(ids));
         for (field, value) in [
             // Its number is Connect's reading of the chat, which the server may read another way.
             ("history_index", Some(json!(turn.index))),
             ("llm_model", self.model.as_ref().map(|model| json!(model))),
-            ("skill_ids", some(&adds.skills)),
-            ("context_override", some(&adds.sources)),
-            ("enable_web_search", adds.web.map(|on| json!(on))),
-            ("enable_code_interpreter", adds.code.map(|on| json!(on))),
-            ("enable_image_generation", adds.images.map(|on| json!(on))),
+            ("skill_ids", some(&self.skills)),
+            ("context_override", some(&self.sources)),
+            ("enable_web_search", self.web.map(|on| json!(on))),
+            ("enable_code_interpreter", self.code.map(|on| json!(on))),
+            ("enable_image_generation", self.images.map(|on| json!(on))),
         ] {
             if let Some(value) = value {
                 body[field] = value;
@@ -161,20 +161,8 @@ impl Message {
 /// `chat.send`.
 pub(super) async fn send(s: &Arc<Services>, who: &Caller, ask: Ask) -> Result<Reply, Fail> {
     let message = Message::checked(ask)?;
-    let under = s.codemie.session()?.generation;
-    go(s, who, message, under, None).await
-}
-
-/// Sends a message as the account of `under`, or asks first (`place`: where the question before
-/// this one was).
-pub(super) async fn go(
-    s: &Arc<Services>,
-    who: &Caller,
-    message: Message,
-    under: u64,
-    place: Option<&Place<'_>>,
-) -> Result<Reply, Fail> {
     let c = &s.codemie;
+    let under = c.session()?.generation;
     let slot = c.take_place(message.chat.as_deref(), under)?;
     // Both are read now: what they said before may have changed.
     let began = Instant::now();
@@ -214,29 +202,17 @@ pub(super) async fn go(
             tree.own(),
         ),
     };
+    let asks = |chat: &Arc<Chat>| strictly(&chat.policy) == Policy::Ask;
+    let asks = message.ask || chat.as_ref().is_some_and(asks);
+    let is_told = {
+        let held = c.held();
+        held.chats.tools.is_told(message.chat.as_deref(), asks)
+    };
     let sent = Sent {
         policy,
-        adds: Adds {
-            // Those of a turn that is answered again too.
-            files: turn.user.files.clone(),
-            ..message.adds.clone()
-        },
         model: message.model.clone(),
-        strict: policy == Policy::Ask && tree.applied(policy).policy == Policy::Ask,
+        strict: policy == Policy::Ask && tree.asks_for_all() && !is_told,
     };
-    let at = Where {
-        who,
-        assistant: &message.assistant,
-        tree: &tree,
-        chat: message.chat.as_deref(),
-        under,
-    };
-    if let Some(question) = tools::unheld(c, at, &sent).await? {
-        return question.ask(c, who, place, Go::Send(Box::new(message)));
-    }
-    if let Some(place) = place {
-        place.free();
-    }
     let id = match &chat {
         Some(chat) => chat.id.clone(),
         None => create(c, &message, under).await?,

@@ -15,16 +15,10 @@ const PROJECTS: usize = 50;
 #[derive(Default)]
 pub(in super::super) struct Kept(HashMap<Option<String>, (Instant, Arc<List>)>);
 
-/// One model that may give an answer.
-struct Model {
-    label: Option<String>,
-    waits: bool,
-}
-
 #[derive(Default)]
 pub(super) struct List {
-    /// By each name that stands for it.
-    all: HashMap<String, Model>,
+    /// Whether tools wait on a model, by each name that stands for it.
+    all: HashMap<String, bool>,
     /// Those that take the place of one that can't be used.
     defaults: Vec<String>,
     /// Those that nobody can pick any more. One can still be the default of a project, which no
@@ -66,15 +60,10 @@ impl List {
 
     fn add(&mut self, m: &Value, waits: bool) {
         for name in ["base_name", "deployment_name"] {
-            let Some(name) = m[name].as_str() else {
-                continue;
-            };
-            let model = self.all.entry(name.into()).or_insert_with(|| Model {
-                label: text(&m["label"]),
-                waits: true,
-            });
-            // Two with one name: nobody can say which it is.
-            model.waits &= waits;
+            if let Some(name) = m[name].as_str() {
+                // Two with one name: nobody can say which it is.
+                *self.all.entry(name.into()).or_insert(true) &= waits;
+            }
         }
     }
 
@@ -91,21 +80,13 @@ impl List {
 
     /// An unknown one may do anything.
     fn waits(&self, name: &str) -> bool {
-        self.all.get(name).is_some_and(|m| m.waits)
+        self.all.get(name) == Some(&true)
     }
 }
 
 /// Said to be not so, or not said at all.
 fn is_no(v: &Value) -> bool {
     matches!(v, Value::Null | Value::Bool(false))
-}
-
-/// A model on which nothing waits.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Loose {
-    /// The server's name for it; `None`: it said something that is no name.
-    pub id: Option<String>,
-    pub label: Option<String>,
 }
 
 impl Codemie {
@@ -154,17 +135,18 @@ fn is_unset(model: &Value) -> bool {
     model.is_null() || model == ""
 }
 
-/// The models on which nothing waits, among those that may run these assistants. `picks`: what a
-/// message or its chat asks for. The server takes it where the project of an assistant allows it,
-/// else the assistant's own, else the default of the project, else its own.
-pub(super) async fn loose(
+/// Whether nothing waits on one of the models that may run these assistants. `picks`: what a message
+/// or its chat asks for. The server takes it where the project of an assistant allows it, else the
+/// assistant's own, else the default of the project, else its own.
+pub(super) async fn is_loose(
     c: &Codemie,
     under: u64,
     timeout: Duration,
     list: &List,
     assistants: &[&Value],
     picks: &[&str],
-) -> Result<Vec<Loose>, Fail> {
+) -> Result<bool, Fail> {
+    // `None`: one that nobody can name.
     let mut names: BTreeSet<Option<String>> = BTreeSet::new();
     names.extend(list.defaults.iter().cloned().map(Some));
     names.extend(picks.iter().map(|pick| Some(pick.to_string())));
@@ -204,17 +186,8 @@ pub(super) async fn loose(
             Err(f) => return Err(f),
         }
     }
-    let loose = names.into_iter().filter(|name| match name {
-        Some(name) => !list.waits(name),
-        None => true,
-    });
-    let known = |id: &Option<String>| id.as_ref().and_then(|id| list.all.get(id));
-    Ok(loose
-        .map(|id| Loose {
-            label: known(&id).and_then(|m| m.label.clone()),
-            id,
-        })
-        .collect())
+    let waits = |name: &Option<String>| name.as_ref().is_some_and(|name| list.waits(name));
+    Ok(!names.iter().all(waits))
 }
 
 // ------------------------------------------------------------------ the list for a page

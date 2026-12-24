@@ -421,7 +421,7 @@ const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "
 /** The parts of `uses.codemie`, in the sheet's words: one line to agree to, in which each part the
  *  plugin asks for stands on a line of its own. */
 const CODEMIE_PARTS: &[(&str, &str)] = &[
-    ("chat", "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking. Connect loads the assistants’ pictures, also from the web addresses their authors gave"),
+    ("chat", "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Assistants act with their own tools, and some run without asking, also ones that change something. Connect loads the assistants’ pictures, also from the web addresses their authors gave"),
     ("files", "Files you choose: send them to CodeMie, and save files from answers where you say"),
     ("skills", "CodeMie skills: read them, and ask to install them. Connect shows every file first"),
     ("analytics", "CodeMie analytics: read the usage your account can see. For an admin that includes other people’s usage"),
@@ -925,7 +925,7 @@ mod tests {
             assert_eq!(lines.len(), 1);
             Ok::<_, ManifestError>(lines.remove(0))
         };
-        const CHAT: &str = "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Tools that only read run without asking. Connect loads the assistants’ pictures, also from the web addresses their authors gave";
+        const CHAT: &str = "Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Assistants act with their own tools, and some run without asking, also ones that change something. Connect loads the assistants’ pictures, also from the web addresses their authors gave";
         const FILES: &str =
             "Files you choose: send them to CodeMie, and save files from answers where you say";
         const SKILLS: &str =

@@ -107,20 +107,6 @@ async fn nothing_is_said_in_a_new_chat_that_doesnt_keep_to_ask() {
 }
 
 #[tokio::test]
-async fn a_new_chat_is_made_only_after_the_yes_to_tools_that_dont_wait() {
-    let w = World::new().await;
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    let (token, facts) = asked(w.ask("chat.send", new()).await, "tools_unasked");
-    assert_eq!(facts["policy"], "auto");
-    assert!(w.changes().is_empty());
-    w.next(saying("ok"));
-    let done = value(w.choose(&token, json!(true)).await);
-    w.over(done["stream"].as_str().unwrap()).await;
-    assert_eq!(w.kept_policies(), ["ask_for_approval"]);
-    assert_eq!(w.messages().len(), 1);
-}
-
-#[tokio::test]
 async fn a_stricter_policy_is_kept_for_all_who_answer_there() {
     // An assistant that asks by itself is one of several.
     let w = World::new().await;

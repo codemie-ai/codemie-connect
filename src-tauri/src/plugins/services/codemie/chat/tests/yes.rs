@@ -5,14 +5,6 @@ fn text(chat: &str) -> Value {
     json!({"chat": chat, "assistant": "a-1", "text": "x"})
 }
 
-fn with(more: Value) -> Value {
-    let mut args = text("c-1");
-    args.as_object_mut()
-        .unwrap()
-        .extend(more.as_object().unwrap().clone());
-    args
-}
-
 fn review() -> Value {
     json!({"chat": "c-1"})
 }
@@ -27,12 +19,6 @@ impl World {
             Reply::Value(v) => v,
             Reply::Confirm { token, .. } => value(self.choose(&token, json!(true)).await),
         }
-    }
-
-    async fn sends(&self, args: Value) {
-        self.next(saying("ok"));
-        let s = self.send(args).await;
-        self.over(&s).await;
     }
 
     /// The policy of the last message.
@@ -79,34 +65,17 @@ async fn an_answer_under_way_goes_on_with_the_policy_it_was_sent_with() {
     let s = w.send(text("c-1")).await;
     w.follow(&s, &["waiting"]).await;
     assert_eq!(w.sent_last(), "auto_approve");
-    assert_eq!(w.reviewed().await["unasked"], json!(null));
     // Taken back: that is for the next message, and this one is said to go on as before.
     assert_eq!(
         w.chooses("ask").await,
         json!({"policy": "smart", "running": true})
     );
-    let facts = w.reviewed().await;
-    assert_eq!(facts["whole"], false);
-    let line = json!({"kind": "tool", "name": "create_issue", "kit": "Jira"});
-    assert_eq!(facts["unasked"][0], line);
-    let (token, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
-    assert_eq!(
-        (&facts["policy"], &facts["why"]),
-        (&json!("auto"), &json!("before"))
-    );
-    assert_eq!(w.decisions().len(), 0);
+    assert_eq!(w.reviewed().await["whole"], false);
+    // A no asks nothing more.
     w.next(saying("As you wish."));
-    let done = value(w.choose(&token, json!(true)).await);
+    let done = value(w.ask("chat.deny", review()).await);
     w.over(done["stream"].as_str().unwrap()).await;
     assert_eq!(w.decisions().len(), 1);
-    // The yes was for that answer.
-    w.assistant("a-2", "Courier", locked("ask_for_approval"));
-    assert_eq!(w.chooses("auto").await["running"], false);
-    w.next(pausing(&CALL));
-    let s = w.send(text("c-1")).await;
-    w.follow(&s, &["waiting"]).await;
-    w.chooses("ask").await;
-    asked(w.ask("chat.deny", review()).await, "tools_unasked");
 
     // Sent as usual, in a chat that wants to be asked for each call by now.
     let w = World::new().await;
@@ -121,10 +90,7 @@ async fn an_answer_under_way_goes_on_with_the_policy_it_was_sent_with() {
         w.chooses("ask").await,
         json!({"policy": "ask", "running": true})
     );
-    let facts = w.reviewed().await;
-    assert!(facts["unasked"].is_array(), "{facts}");
-    let (_, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
-    assert_eq!(facts["policy"], "smart");
+    assert_eq!(w.reviewed().await["whole"], false);
 }
 
 #[tokio::test]
@@ -134,11 +100,7 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
     w.next(pausing(&CALL));
     let s = w.send(text("c-1")).await;
     w.follow(&s, &["waiting"]).await;
-    let facts = w.reviewed().await;
-    assert_eq!(
-        (&facts["whole"], &facts["unasked"]),
-        (&json!(true), &json!(null))
-    );
+    assert_eq!(w.reviewed().await["whole"], true);
     let mine = w.asked_last("c-1");
     w.variant_elsewhere(2, "t-9");
     let own = {
@@ -156,13 +118,6 @@ async fn an_answer_from_another_window_is_never_taken_for_connects_own() {
     assert_eq!(w.over(&s).await["steps"][0]["id"], "t-1");
     assert_eq!(facts["calls"][0]["tool"], "Send Mail");
     assert_eq!(facts["whole"], false);
-    assert!(facts["unasked"].is_array(), "{facts}");
-    let (_, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
-    assert_eq!(
-        (&facts["policy"], &facts["why"]),
-        (&json!("auto"), &json!("elsewhere"))
-    );
-    assert_eq!(w.decisions().len(), 0);
 
     // The user let all later calls of Connect's answer run, not those of the other one.
     let w = World::new().await;
@@ -198,40 +153,7 @@ async fn an_answer_stored_in_the_place_of_connects_own_isnt_trusted() {
     feed.chunks(&[json!({"thought": step, "last": true})]);
     drop(feed);
     w.follow(&s, &["waiting"]).await;
-    let facts = w.reviewed().await;
-    assert_eq!(facts["whole"], false);
-    let (_, facts) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
-    assert_eq!(facts["why"], "elsewhere");
-}
-
-#[tokio::test]
-async fn a_refusal_rests_on_the_chat_as_it_is_then() {
-    let w = World::new().await;
-    let loose = json!([
-        {"base_name": "large", "enabled": true, "default": true},
-        {"base_name": "small", "enabled": true, "react_agent": true},
-    ]);
-    w.set(|k| k.models = Some(Answer::json(loose)));
-    w.next(pausing(&CALL));
-    let s = w.send(text("c-1")).await;
-    w.follow(&s, &["waiting"]).await;
-    // The chat gets a model on which nothing waits, while Connect reads the assistant.
-    let of = "/v1/assistants/id/a-1";
-    let (before, hold) = (w.server.heard(of), w.server.hold(of));
-    let changing = async {
-        w.server.hears(of, before).await;
-        w.set(|k| k.chats.get_mut("c-1").unwrap()["llm_model"] = json!("small"));
-        hold.notify_one();
-        w.server.hears(of, before + 1).await;
-        hold.notify_one();
-    };
-    let denying = w.ask("chat.deny", review());
-    let both = async { tokio::join!(denying, changing) };
-    let done = tokio::time::timeout(std::time::Duration::from_secs(15), both).await;
-    let (denied, ()) = done.expect("it wasn't read again");
-    let (_, facts) = asked(denied, "tools_unasked");
-    assert_eq!(facts["tools"][0], json!({"kind": "model", "name": "small"}));
-    assert_eq!(w.decisions().len(), 0);
+    assert_eq!(w.reviewed().await["whole"], false);
 }
 
 #[tokio::test]
@@ -272,18 +194,15 @@ async fn after_a_restart_nobody_knows_how_an_answer_was_sent() {
     w.follow(&s, &["waiting"]).await;
     let mira = account(&w.server, "mira");
     w.env.services.codemie.save(mira).unwrap();
-    let facts = w.reviewed().await;
-    assert_eq!(facts["whole"], false);
-    assert!(facts["unasked"].is_array(), "{facts}");
-    let (token, _) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
+    assert_eq!(w.reviewed().await["whole"], false);
     w.next(pausing(&[("t-2", "Send Mail", "{}")]));
-    let done = value(w.choose(&token, json!(true)).await);
+    let done = value(w.ask("chat.deny", review()).await);
     let s = done["stream"].as_str().unwrap().to_string();
     w.follow(&s, &["waiting"]).await;
-    // It is asked about at each of its pauses.
-    let (token, _) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
+    // Nor at its next pause.
+    assert_eq!(w.reviewed().await["whole"], false);
     w.next(saying("Fine."));
-    let done = value(w.choose(&token, json!(true)).await);
+    let done = value(w.ask("chat.deny", review()).await);
     assert_eq!(
         w.over(done["stream"].as_str().unwrap()).await["state"],
         "done"
@@ -349,23 +268,6 @@ async fn auto_is_for_the_plugin_whose_dialog_said_so() {
 }
 
 #[tokio::test]
-async fn a_yes_to_unasked_tools_goes_with_its_plugin() {
-    let w = World::new().await;
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    w.next(saying("ok"));
-    let done = value(w.choose(&token, json!(true)).await);
-    w.over(done["stream"].as_str().unwrap()).await;
-    w.sends(text("c-1")).await;
-    // Another plugin that goes takes nothing of it along.
-    w.env.services.codemie.forget("other");
-    w.sends(text("c-1")).await;
-    // Whatever is loaded under the name next is another plugin.
-    w.env.services.codemie.forget("codemie");
-    asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-}
-
-#[tokio::test]
 async fn a_yes_that_meets_the_end_of_its_plugin_is_dropped() {
     let w = World::new().await;
     // Its choice for a chat, noted when the plugin is gone already.
@@ -382,11 +284,10 @@ async fn a_yes_that_meets_the_end_of_its_plugin_is_dropped() {
     assert_eq!(done.unwrap_err().code, "cancelled");
     drop(w.server.hold("nothing"));
     assert_eq!(w.get("c-1").await["assistants"][0]["policy"], "smart");
-    // And its yes to tools that run unasked: the message isn't sent.
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
+    // And its message isn't sent any more.
     let (before, hold) = (w.server.heard(of), w.server.hold(of));
-    let (done, ()) = tokio::join!(w.choose(&token, json!(true)), unloading(before, hold));
+    let sending = w.ask("chat.send", text("c-1"));
+    let (done, ()) = tokio::join!(sending, unloading(before, hold));
     assert_eq!(
         (done.unwrap_err().code, w.messages().len()),
         ("cancelled", 0)
@@ -396,131 +297,10 @@ async fn a_yes_that_meets_the_end_of_its_plugin_is_dropped() {
 #[tokio::test]
 async fn a_cleared_chat_forgets_that_its_tools_may_run() {
     let w = World::new().await;
-    let clears = async || {
-        let (token, _) = asked(w.ask("chat.clear", review()).await, "chat_clear");
-        value(w.choose(&token, json!(true)).await);
-    };
     w.chooses("auto").await;
-    clears().await;
+    let (token, _) = asked(w.ask("chat.clear", review()).await, "chat_clear");
+    value(w.choose(&token, json!(true)).await);
     assert_eq!(w.get("c-1").await["assistants"][0]["policy"], "smart");
-    // The yes to what a message adds there, too.
-    let adds = || with(json!({"web": true}));
-    let says_yes = async |args: Value| {
-        let (token, _) = asked(w.ask("chat.send", args).await, "tools_unasked");
-        w.next(saying("ok"));
-        let done = value(w.choose(&token, json!(true)).await);
-        w.over(done["stream"].as_str().unwrap()).await;
-    };
-    w.chooses("auto").await;
-    says_yes(adds()).await;
-    w.sends(adds()).await;
-    clears().await;
-    w.chooses("auto").await;
-    says_yes(adds()).await;
-    // And the one to an answer nobody knows, whose place the next one can have.
-    let elsewhere = async || {
-        w.set(|k| {
-            let mut answer = answers(0, "");
-            answer["thoughts"] = json!([waiting_step("t-1", "Send Mail", "{}")]);
-            k.chats.get_mut("c-1").unwrap()["history"] = json!([asks(0, "x"), answer]);
-        });
-        let denied = w.ask("chat.deny", review()).await;
-        let (token, facts) = asked(denied, "tools_unasked");
-        assert_eq!(facts["why"], "elsewhere");
-        w.next(saying("ok"));
-        let done = value(w.choose(&token, json!(true)).await);
-        w.over(done["stream"].as_str().unwrap()).await;
-    };
-    elsewhere().await;
-    clears().await;
-    elsewhere().await;
-    // What was said about an assistant in any chat stays.
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    says_yes(text("c-1")).await;
-    clears().await;
-    w.sends(text("c-1")).await;
-}
-
-// ------------------------------------------------------------------ which message
-
-#[tokio::test]
-async fn what_a_message_adds_in_an_auto_chat_is_asked_about_once() {
-    let file = token("text/plain", "a.txt");
-    let w = World::new().await;
-    let skill = json!({"id": "s-1", "name": "Mailer", "mcp_servers": [],
-        "toolkits": [{"toolkit": "Mail", "tools": [{"name": "send_mail"}]}]});
-    w.set(|k| k.skills.insert("s-1".into(), skill));
-    let all = [
-        (
-            json!({"skills": ["s-1"]}),
-            json!({"kind": "skill", "name": "Mailer"}),
-        ),
-        (
-            json!({"sources": ["d-1", "d-2"]}),
-            json!({"kind": "sources", "name": null, "count": 2}),
-        ),
-        (json!({"web": true}), json!({"kind": "web", "name": null})),
-        (json!({"code": true}), json!({"kind": "code", "name": null})),
-        (
-            json!({"images": true}),
-            json!({"kind": "images", "name": null}),
-        ),
-        (
-            json!({"files": [file]}),
-            json!({"kind": "files", "name": null, "count": 1}),
-        ),
-    ];
-    // As usual unknown tools wait, so nothing is asked.
-    for (more, _) in &all {
-        w.sends(with(more.clone())).await;
-    }
-    w.chooses("auto").await;
-    for (more, line) in &all {
-        let before = w.messages().len();
-        let (token, facts) = asked(
-            w.ask("chat.send", with(more.clone())).await,
-            "tools_unasked",
-        );
-        assert!(items(&facts["tools"]).any(|l| l == line), "{facts}");
-        assert_eq!(
-            (&facts["policy"], &facts["why"]),
-            (&json!("auto"), &json!("adds"))
-        );
-        assert_eq!(w.messages().len(), before);
-        w.next(saying("ok"));
-        let done = value(w.choose(&token, json!(true)).await);
-        w.over(done["stream"].as_str().unwrap()).await;
-        assert_eq!(w.sent_last(), "auto_approve");
-        w.sends(with(more.clone())).await;
-    }
-    // What is turned off, or not there, brings nothing.
-    w.sends(with(
-        json!({"web": false, "code": false, "skills": [], "files": []}),
-    ))
-    .await;
-    // Others than before are asked about.
-    asked(
-        w.ask("chat.send", with(json!({"sources": ["d-3"]}))).await,
-        "tools_unasked",
-    );
-}
-
-#[tokio::test]
-async fn a_turn_that_is_answered_again_brings_its_files_along() {
-    let w = World::new().await;
-    w.set(|k| {
-        let mut ask = asks(2, "Sum up");
-        ask["fileNames"] = json!([token("text/plain", "a.txt")]);
-        let history = k.chats.get_mut("c-1").unwrap()["history"]
-            .as_array_mut()
-            .unwrap();
-        history.extend([ask, answers(2, "short")]);
-    });
-    w.chooses("auto").await;
-    let again = json!({"chat": "c-1", "assistant": "a-1", "turn": 2});
-    let (_, facts) = asked(w.ask("chat.send", again).await, "tools_unasked");
-    let line = json!({"kind": "files", "name": null, "count": 1});
-    assert!(items(&facts["tools"]).any(|l| *l == line), "{facts}");
 }
 
 // ------------------------------------------------------------------ which calls
@@ -594,66 +374,26 @@ async fn a_name_that_is_only_a_label_is_said_to_be_one() {
 
 #[tokio::test]
 async fn the_last_look_before_a_decision_is_at_the_calls() {
-    for deny in [false, true] {
-        let w = World::new().await;
-        w.next(pausing(&[("t-1", "Send Mail", "{\"to\":\"mira\"}")]));
-        let s = w.send(text("c-1")).await;
-        w.follow(&s, &["waiting"]).await;
-        let token = match deny {
-            true => None,
-            false => Some(asked(w.ask("chat.review", review()).await, "tools").0),
-        };
-        // The calls change while Connect reads what the assistant may do.
-        let of = "/v1/assistants/id/a-1";
-        let before = w.server.heard(of);
-        let hold = w.server.hold(of);
-        let deciding = async {
-            match &token {
-                Some(token) => w.choose(token, json!({"allow": [0]})).await,
-                None => w.ask("chat.deny", review()).await,
-            }
-        };
-        let changing = async {
-            w.server.hears(of, before).await;
-            let other = waiting_step("t-1", "Send Mail", "{\"to\":\"all\"}");
-            w.store("c-1", json!({ "thoughts": [other] }));
-            hold.notify_one();
-            // Read once more for the new question, if there is one.
-            for _ in 0..100 {
-                hold.notify_one();
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        };
-        if deny {
-            w.next(saying("ok"));
-        }
-        let (decided, ()) = tokio::join!(deciding, changing);
-        if deny {
-            // Refused is refused, whatever it says by now.
-            value(decided);
-            continue;
-        }
-        let (_, facts) = asked(decided, "tools");
-        assert_eq!(facts["calls"][0]["input"], "{\"to\":\"all\"}");
-        assert_eq!(w.decisions().len(), 0);
-    }
-}
-
-#[tokio::test]
-async fn a_yes_to_one_answer_is_none_to_the_next_in_its_place() {
     let w = World::new().await;
-    // Asked in CodeMie's own window; the second time after the chat was cleared there.
-    for _ in 0..2 {
-        w.set(|k| {
-            let mut answer = answers(0, "");
-            answer["thoughts"] = json!([waiting_step("t-1", "Send Mail", "{}")]);
-            k.chats.get_mut("c-1").unwrap()["history"] = json!([asks(0, "x"), answer]);
-        });
-        let denied = w.ask("chat.deny", review()).await;
-        let (token, facts) = asked(denied, "tools_unasked");
-        assert_eq!(facts["why"], "elsewhere");
-        w.next(saying("ok"));
-        let done = value(w.choose(&token, json!(true)).await);
-        w.over(done["stream"].as_str().unwrap()).await;
-    }
+    w.next(pausing(&[("t-1", "Send Mail", "{\"to\":\"mira\"}")]));
+    let s = w.send(text("c-1")).await;
+    w.follow(&s, &["waiting"]).await;
+    let (token, _) = asked(w.ask("chat.review", review()).await, "tools");
+    // The calls change while Connect reads what the assistant may do.
+    let of = "/v1/assistants/id/a-1";
+    let (before, hold) = (w.server.heard(of), w.server.hold(of));
+    let changing = async {
+        w.server.hears(of, before).await;
+        let other = waiting_step("t-1", "Send Mail", "{\"to\":\"all\"}");
+        w.store("c-1", json!({ "thoughts": [other] }));
+        hold.notify_one();
+        // Read once more for the new question.
+        w.server.hears(of, before + 1).await;
+        hold.notify_one();
+    };
+    let deciding = w.choose(&token, json!({"allow": [0]}));
+    let (decided, ()) = soon(async { tokio::join!(deciding, changing) }).await;
+    let (_, facts) = asked(decided, "tools");
+    assert_eq!(facts["calls"][0]["input"], "{\"to\":\"all\"}");
+    assert_eq!(w.decisions().len(), 0);
 }

@@ -34,11 +34,11 @@
 //! | `models.list`, `sources.list` | `chat` | what a chat can use |
 //! | `chat.list`, `.search`, `.folders` | `chat` | chats, and the folders they are in |
 //! | `chat.get`, `.step` | `chat` | one chat with its last turns, and a step in full |
-//! | `chat.send` | `chat`, on screen, a yes when tools can't be held back | the chat and the stream of the answer |
+//! | `chat.send` | `chat`, on screen | the chat and the stream of the answer |
 //! | `chat.next`, `.join`, `.running` | `chat` | what is new in a stream, one for an answer on its way, and all of the plugin's |
 //! | `chat.stop` | `chat` | nothing; the answer ends |
 //! | `chat.review` | `chat`, on screen, a yes | the stream that goes on with the allowed calls |
-//! | `chat.deny` | `chat`, on screen, a yes like `chat.send` | the stream that goes on without them |
+//! | `chat.deny` | `chat`, on screen | the stream that goes on without them |
 //! | `chat.policy` | `chat`, on screen, a yes to fewer questions | what applies now |
 //! | `chat.newFolder`, `.rename`, `.pin`, `.move`, `.rate` | `chat`, on screen | nothing |
 //! | `chat.clear`, `.remove`, `.share` | `chat`, on screen, a yes | nothing, or the address of the shared chat |

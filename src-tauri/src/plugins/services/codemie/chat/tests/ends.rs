@@ -224,10 +224,16 @@ async fn a_stop_that_failed_takes_back_itself_only() {
 
 #[tokio::test]
 async fn a_stop_just_before_a_decision_ends_the_pause() {
-    // Also when it would have been asked about once more, since its tools don't wait any more.
-    // Or when it can't be read what they may do.
-    let all = ["goes", "asks", "fails"].map(|then| [(false, then), (true, then)]);
-    for (deny, then) in all.concat() {
+    // Also when it would have been asked about once more, since its tools don't wait any more; or
+    // when what is read last before it can't be read. A no needs to know nothing of the tools.
+    let (chat, tools) = ("/v1/conversations/c-1", "/v1/assistants/id/a-1");
+    for (deny, of, then) in [
+        (false, tools, "goes"),
+        (false, tools, "asks"),
+        (false, tools, "fails"),
+        (true, chat, "goes"),
+        (true, chat, "fails"),
+    ] {
         let w = World::new().await;
         let s = w.pauses().await;
         let token = match deny {
@@ -236,10 +242,9 @@ async fn a_stop_just_before_a_decision_ends_the_pause() {
         };
         match then {
             "asks" => w.assistant("a-1", "Release Writer", locked("auto_approve")),
-            "fails" => w.set(|k| k.broken = vec!["/assistants/id/a-1"]),
+            "fails" => w.set(|k| k.broken = vec![of]),
             _ => {}
         }
-        let of = "/v1/assistants/id/a-1";
         let (before, hold) = (w.server.heard(of), w.server.hold(of));
         let deciding = async {
             match &token {
@@ -255,6 +260,7 @@ async fn a_stop_just_before_a_decision_ends_the_pause() {
         let (decided, ()) = soon(async { tokio::join!(deciding, stopping) }).await;
         assert_eq!(decided.unwrap_err().code, "cancelled", "{then}");
         assert_eq!(w.decisions().len(), 0);
+        drop(w.server.hold("nothing"));
         w.set(|k| k.broken.clear());
         // It isn't as before: the user stopped it.
         assert_eq!(soon(w.over(&s)).await["state"], "stopped");
@@ -262,7 +268,6 @@ async fn a_stop_just_before_a_decision_ends_the_pause() {
         let last = items(&w.get("c-1").await["turns"]).last().unwrap().clone();
         assert_eq!(last["answers"][0]["state"], "stopped");
         // So the next message goes.
-        drop(w.server.hold("nothing"));
         w.assistant("a-1", "Release Writer", json!({}));
         w.next(saying("ok"));
         let s = w.send(text()).await;

@@ -121,130 +121,72 @@ async fn a_send_never_leaves_the_policy_to_the_server() {
     assert_eq!(sent(&w).len(), 2);
 }
 
+/// Nobody can hold them back there, and the pages say so. A question before each message would be
+/// noise. What is sent is as strict as ever, for all that do wait.
 #[tokio::test]
-async fn tools_that_cannot_be_held_need_a_yes_first() {
-    let w = World::new().await;
-    // Only a helper has tools, and its author lets them run whatever a message says.
-    let mut helper = locked("auto_approve");
-    helper["toolkits"] = json!([{"toolkit": "Mail", "tools": [{"name": "send_mail"}]}]);
-    w.assistant("a-2", "Courier", helper.clone());
-    w.assistant(
-        "a-1",
-        "Release Writer",
-        json!({"toolkits": [], "assistant_ids": ["a-2"]}),
-    );
-    let (token, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    assert_eq!(
-        facts,
-        json!({"plugin": "codemie plugin", "assistant": "Release Writer", "policy": "auto",
-            "why": "unheld", "tools": [{"kind": "tool", "name": "send_mail", "kit": "Mail"},
-                {"kind": "assistant", "name": "Courier"}], "more": 0})
-    );
-    let e = w.choose(&token, Value::Null).await.unwrap_err();
-    assert_eq!((e.code, w.messages().len()), ("cancelled", 0));
-    // A tool that was added while the dialog was open is asked about, and nothing was sent.
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    helper["toolkits"][0]["tools"] = json!([{"name": "send_mail"}, {"name": "delete_mail"}]);
-    w.assistant("a-2", "Courier", helper.clone());
-    let (token, facts) = asked(w.choose(&token, json!(true)).await, "tools_unasked");
-    assert!(
-        facts["tools"].to_string().contains("delete_mail"),
-        "{facts}"
-    );
-    assert_eq!(w.messages().len(), 0);
-    w.next(saying("ok"));
-    let done = value(w.choose(&token, json!(true)).await);
-    assert_eq!(done["chat"], "c-1");
-    w.over(done["stream"].as_str().unwrap()).await;
-    assert_eq!(sent(&w), ["approve_for_me"]);
-    // From now on it isn't asked again, in any chat; another plugin, or another list of tools, is.
-    w.next(saying("ok"));
-    let s = w.send(json!({"assistant": "a-1", "text": "x"})).await;
-    w.over(&s).await;
-    w.env.plugin("other", all(), json!([]));
-    let other = request(&w.env.services, "other", "chat.send", text("c-1"), true).await;
-    let (token, _) = asked(other, "tools_unasked");
-    let _ = answer(&w.env.services, "other", &token, Value::Null).await;
-    let mut more = text("c-1");
-    more["web"] = json!(true);
-    let (token, facts) = asked(w.ask("chat.send", more).await, "tools_unasked");
-    let line = json!({"kind": "web", "name": null});
-    assert!(items(&facts["tools"]).any(|l| *l == line), "{facts}");
-    let _ = w.choose(&token, Value::Null).await;
-    helper["toolkits"][0]["tools"] = json!([{"name": "burn_mail"}]);
-    w.assistant("a-2", "Courier", helper);
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    let _ = w.choose(&token, Value::Null).await;
-    assert_eq!(w.messages().len(), 2);
-
-    // Its author locked it since the page last read it. The server would run tools that it knows
-    // as safe although the user wants to be asked for each.
-    w.assistant("a-1", "Release Writer", locked("approve_for_me"));
-    w.chat_wants(json!("ask_for_approval"));
-    let (_, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    assert_eq!(facts["policy"], "smart");
-    assert_eq!(w.messages().len(), 2);
-}
-
-#[tokio::test]
-async fn what_brings_tools_is_read_only_when_nobody_can_hold_them() {
-    let w = World::new().await;
-    w.assistant("a-1", "Release Writer", json!({"skill_ids": ["s-1"]}));
-    let skill = json!({"id": "s-1", "name": "Mailer", "mcp_servers": [],
-        "toolkits": [{"toolkit": "Mail", "tools": [{"name": "send_mail"}]}]});
-    w.set(|k| k.skills.insert("s-1".into(), skill));
-    w.next(saying("ok"));
-    let s = w.send(text("c-1")).await;
-    w.over(&s).await;
-    assert_eq!(w.server.heard("/v1/skills/s-1"), 0);
-    let mut own = locked("auto_approve");
-    own["skill_ids"] = json!(["s-1"]);
-    w.assistant("a-1", "Release Writer", own);
-    let (_, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    assert_eq!(w.server.heard("/v1/skills/s-1"), 1);
-    assert!(facts["tools"].to_string().contains("send_mail"), "{facts}");
-}
-
-#[tokio::test]
-async fn a_yes_that_nothing_is_known_of_is_asked_for() {
-    // Approvals are off, the assistant runs elsewhere, or a helper can't be seen.
-    let off = World::with(json!([])).await;
-    asked(off.ask("chat.send", text("c-1")).await, "tools_unasked");
-    let w = World::new().await;
-    // Also in a chat where all tools may run: that yes was for others.
-    w.auto("c-1").await;
-    for more in [json!({"type": "A2A"}), json!({"assistant_ids": ["a-7"]})] {
+async fn a_message_goes_also_where_tools_cannot_be_held() {
+    let on = || config(json!({"enabled": true}));
+    for (server, more, shown) in [
+        (json!([]), json!({}), "auto"),
+        (on(), locked("auto_approve"), "auto"),
+        (on(), json!({"type": "A2A"}), "auto"),
+        // A helper nobody can see.
+        (on(), json!({"assistant_ids": ["a-7"]}), "auto"),
+        // Those the server knows as safe run, though the chat asks before each.
+        (on(), locked("approve_for_me"), "smart"),
+    ] {
+        let words = format!("{server} {more}");
+        let w = World::with(server).await;
         w.assistant("a-1", "Release Writer", more);
-        let (token, facts) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-        let first = facts["tools"][0]["kind"].as_str().unwrap();
-        assert!(["outside", "hidden_assistant"].contains(&first), "{facts}");
-        let _ = w.choose(&token, Value::Null).await;
+        w.sends(text("c-1")).await;
+        w.chat_wants(json!("ask_for_approval"));
+        w.sends(text("c-1")).await;
+        let new = json!({"assistant": "a-1", "text": "x", "ask": true});
+        w.sends(new).await;
+        let policies = ["approve_for_me", "ask_for_approval", "ask_for_approval"];
+        assert_eq!(sent(&w), policies, "{words}");
+        for chat in ["c-1", "c-new"] {
+            let now = w.get(chat).await;
+            let policy = &now["assistants"][0]["policy"];
+            assert_eq!((&now["asks"], policy), (&json!(true), &json!(shown)));
+        }
     }
-    assert_eq!(w.messages().len(), 0);
+}
+
+#[tokio::test]
+async fn what_a_message_adds_is_sent_without_a_question() {
+    let w = World::new().await;
+    let file = token("text/plain", "a.txt");
+    for policy in ["approve_for_me", "auto_approve"] {
+        if policy == "auto_approve" {
+            w.auto("c-1").await;
+        }
+        for more in [
+            json!({"skills": ["s-1"]}),
+            json!({"sources": ["d-1"]}),
+            json!({"web": true, "code": true, "images": true}),
+            json!({ "files": [file] }),
+        ] {
+            let mut args = text("c-1");
+            let more = more.as_object().unwrap().clone();
+            args.as_object_mut().unwrap().extend(more);
+            w.sends(args).await;
+            assert_eq!(sent(&w).last().unwrap(), policy);
+        }
+    }
+    assert_eq!(w.server.heard("/v1/skills/s-1"), 0);
 }
 
 #[tokio::test]
 async fn a_yes_ends_with_the_account_it_was_given_for() {
     let w = World::new().await;
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
+    let (token, _) = asked(w.policy("c-1", "auto").await, "policy");
     // Another account signs in while the dialog is open.
     let noor = account(&w.server, "noor");
     w.env.services.codemie.save(noor).unwrap();
     let e = w.choose(&token, json!(true)).await.unwrap_err();
-    assert_eq!((e.code, w.messages().len()), ("cancelled", 0));
-    // And a yes that was given is gone after a sign-out.
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    w.next(saying("ok"));
-    let done = value(w.choose(&token, json!(true)).await);
-    w.over(done["stream"].as_str().unwrap()).await;
-    w.env
-        .services
-        .codemie
-        .save(account(&w.server, "noor"))
-        .unwrap();
-    asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    assert_eq!(w.messages().len(), 1);
+    assert_eq!(e.code, "cancelled");
+    assert_eq!(w.get("c-1").await["assistants"][0]["policy"], "smart");
 }
 
 #[tokio::test]
@@ -277,7 +219,7 @@ async fn review_shows_the_calls_the_server_sent_not_the_plugins() {
                  "input": "{\"to\":\"all\"}", "cut": false, "tooLong": false, "missing": false,
                  "script": false},
             ],
-            "whole": true, "unasked": null,
+            "whole": true,
         })
     );
     // The plugin can say which chat, and nothing else.
@@ -387,16 +329,10 @@ async fn a_call_that_changed_is_asked_about_again() {
     w.store("c-1", json!({"thoughts": two}));
     let (token, facts) = asked(w.choose(&token, json!({"allow": [0]})).await, "tools");
     assert_eq!(items(&facts["calls"]).count(), 2);
-    // Its tools can't be held back any more once it goes on: that is said, and is part of the yes.
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
+    // By now it isn't Connect alone that asks, so a yes can't be for all later calls.
+    w.assistant("a-1", "Release Writer", locked("approve_for_me"));
     let (token, facts) = asked(w.choose(&token, json!({"allow": [0, 1]})).await, "tools");
-    assert_eq!(
-        (&facts["unasked"][0], &facts["whole"]),
-        (
-            &json!({"kind": "tool", "name": "create_issue", "kit": "Jira"}),
-            &json!(false)
-        )
-    );
+    assert_eq!(facts["whole"], false);
     // Somebody answered it in CodeMie.
     w.store("c-1", json!({"thoughts": [], "message": "Done there."}));
     let e = w
@@ -404,14 +340,14 @@ async fn a_call_that_changed_is_asked_about_again() {
         .await
         .unwrap_err();
     assert_eq!((e.code, w.decisions().len()), ("not_found", 0));
-    // Refusing lets the assistant go on too, so there it is asked as before a message.
+    // Refusing asks nothing, also where the assistant goes on with tools that nobody can hold.
+    w.assistant("a-1", "Release Writer", locked("auto_approve"));
     w.store(
         "c-1",
         json!({"message": "", "thoughts": [waiting_step("t-5", "Burn", "{}")]}),
     );
-    let (token, _) = asked(w.ask("chat.deny", review()).await, "tools_unasked");
     w.next(saying("Fine."));
-    let done = value(w.choose(&token, json!(true)).await);
+    let done = value(w.ask("chat.deny", review()).await);
     w.over(done["stream"].as_str().unwrap()).await;
     assert_eq!(w.decisions()[0]["decisions"][0]["action"], "deny");
 }
@@ -660,6 +596,22 @@ async fn the_users_auto_holds_for_that_chat_and_assistant_only() {
     assert!(!file.exists());
 }
 
+/// Connect used to ask about what a message brings along in such a chat, so that yes was to less.
+#[tokio::test]
+async fn a_choice_that_an_earlier_version_kept_counts_for_nothing() {
+    let w = World::new().await;
+    let c = &w.env.services.codemie;
+    let file = w.env.services.paths.codemie_state().join("tools.json");
+    w.auto("c-1").await;
+    let noted: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let choice = json!({"plugin": "codemie", "chat": "c-1", "assistant": "a-1", "policy": "auto",
+        "over": ["auto", "auto"]});
+    let old = json!({"account": noted["account"], "chats": [choice]});
+    std::fs::write(&file, old.to_string()).unwrap();
+    c.held().chats.tools = Default::default();
+    assert_eq!(w.get("c-1").await["assistants"][0]["policy"], "smart");
+}
+
 #[tokio::test]
 async fn asking_less_needs_a_yes_and_asking_more_does_not() {
     let w = World::new().await;
@@ -771,19 +723,23 @@ async fn a_yes_that_cannot_be_kept_covers_only_what_was_shown() {
 #[tokio::test]
 async fn a_slow_answer_holds_no_dialog() {
     let w = World::new().await;
-    w.assistant("a-1", "Release Writer", locked("auto_approve"));
-    let (token, _) = asked(w.ask("chat.send", text("c-1")).await, "tools_unasked");
-    let hold = w.server.hold("/v1/assistants/a-1/model");
+    let s = w
+        .paused(text("c-1"), &[("t-1", "Create Issue", "{}")])
+        .await;
+    let (token, _) = asked(w.ask("chat.review", review()).await, "tools");
+    let resume = "/v1/assistants/a-1/model/tool-call/resume";
+    let hold = w.server.hold(resume);
     w.next(saying("ok"));
-    let sending = w.choose(&token, json!(true));
+    let deciding = w.choose(&token, json!({"allow": [0]}));
     let asking = async {
-        w.server.hears("/v1/assistants/a-1/model", 0).await;
+        w.server.hears(resume, 0).await;
         let (token, _) = asked(w.ask("account.signOut", json!({})).await, "sign_out");
         let _ = w.choose(&token, Value::Null).await;
         hold.notify_one();
     };
-    let (sent, ()) = tokio::join!(sending, asking);
-    w.over(value(sent)["stream"].as_str().unwrap()).await;
+    let (decided, ()) = tokio::join!(deciding, asking);
+    value(decided);
+    w.over(&s).await;
 }
 
 #[tokio::test]

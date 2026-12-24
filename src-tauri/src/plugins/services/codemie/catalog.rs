@@ -10,10 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
-mod brings;
 pub(super) mod models;
 mod policy;
-pub use brings::{counted, line};
 pub use policy::{strictly, Applied, Crew, Ground, Policy, Tree};
 
 /// The two kinds of things with cards, as the server's addresses and its favourites name them.

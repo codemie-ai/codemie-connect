@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod ends;
 mod guard;
-mod less;
 mod lists;
 mod models;
 mod places;
@@ -25,7 +24,6 @@ mod yes;
 struct Kept {
     chats: HashMap<String, Value>,
     assistants: HashMap<String, Value>,
-    skills: HashMap<String, Value>,
     /// The next answers to a message or a decision, with what the stored answer is then.
     says: VecDeque<(Answer, Value)>,
     /// The answer about the models, when it isn't the usual one.
@@ -314,7 +312,6 @@ fn respond(kept: &mut Kept, r: &Seen) -> Answer {
     };
     match (r.method.as_str(), &path[..]) {
         ("GET", ["assistants", "id", id]) => one(kept.assistants.get(*id)),
-        ("GET", ["skills", id]) => one(kept.skills.get(*id)),
         ("GET", ["llm_models"]) => {
             let usual = || Answer::error(404, "Not found");
             let of_project = r.asked("project_id").and(kept.offers.clone());
@@ -500,6 +497,13 @@ impl World {
     async fn send(&self, args: Value) -> String {
         let sent = value(self.ask("chat.send", args).await);
         sent["stream"].as_str().unwrap().into()
+    }
+
+    /// Sends, and waits for the end of the answer.
+    async fn sends(&self, args: Value) {
+        self.next(saying("ok"));
+        let s = self.send(args).await;
+        self.over(&s).await;
     }
 
     /// What was sent there, in its order.

@@ -50,6 +50,19 @@ impl World {
         asked(self.ask("chat.review", it()).await, "tools")
     }
 
+    /// Whether Connect stops the answer to this because a tool of it ran unasked.
+    pub(super) async fn is_stopped(&self, args: Value) -> bool {
+        let chat = args["chat"].as_str().unwrap_or("c-new").to_string();
+        let (says, feed) = feeding();
+        self.next(says);
+        let s = self.send(args).await;
+        self.store(&chat, json!({"inProgress": false, "message": "ok"}));
+        let ran = json!({ "thought": step("tool_end", json!({})) });
+        feed.chunks(&[ran, closing("ok")]);
+        drop(feed);
+        soon(self.over(&s)).await["state"] == "error"
+    }
+
     /// Whether a new message would wait before every tool, as the page of its chat says.
     async fn policy_shown(&self) -> Value {
         self.get("c-1").await["assistants"][0]["policy"].clone()
@@ -211,7 +224,7 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         assert_eq!(w.policy_shown().await, "smart");
         let begun = step("tool_start", json!({}));
         let (now, feed) = w.runs(&[begun, ran.clone()], true).await;
-        let why = "CodeMie ran a tool without asking, so Connect stopped this answer";
+        let why = "CodeMie ran a tool without asking, so Connect stopped this answer. If you send it again, its tools run without asking";
         assert_eq!(
             (&now["state"], &now["error"]),
             (&json!("error"), &json!({"code": "server", "message": why})),
@@ -230,19 +243,10 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         assert_eq!(chat["assistants"][0]["policy"], "auto");
         let page = call(&w.env, "assistants.get", json!({"id": "a-1"}));
         assert_eq!(page.await.unwrap()["policy"], "auto");
-        let (token, facts) = asked(w.ask("chat.send", text()).await, "tools_unasked");
-        assert_eq!(
-            (&facts["why"], &facts["policy"]),
-            (&json!("server"), &json!("auto"))
-        );
-        let _ = w.choose(&token, Value::Null).await;
-        assert_eq!(w.messages().len(), 1);
-        // A yes holds, and then nothing is stopped any more: the user knows.
-        let (token, _) = asked(w.ask("chat.send", text()).await, "tools_unasked");
+        // Sent again it goes, and then nothing is stopped any more: the user knows.
         let (says, feed) = feeding();
         w.next(says);
-        let done = value(w.choose(&token, json!(true)).await);
-        let s = done["stream"].as_str().unwrap();
+        let s = &w.send(text()).await;
         feed.chunks(&[json!({ "thought": ran }), says_("ok")]);
         soon(w.hears(s, |now| now["text"] == "ok")).await;
         call(&w.env, "chat.stop", it()).await.unwrap();
@@ -251,6 +255,43 @@ async fn a_tool_that_runs_though_connect_wanted_to_be_asked_ends_the_answer() {
         let mira = account(&w.server, "mira");
         w.env.services.codemie.save(mira).unwrap();
         assert_eq!(w.policy_shown().await, "ask");
+    }
+}
+
+/// That it won't be asked there was said in one chat. In another one the user wants the same, and
+/// hears of it only when it happens there too.
+#[tokio::test]
+async fn each_chat_that_asks_before_every_tool_is_told_once() {
+    let w = World::new().await;
+    let ask = "ask_for_approval";
+    for (id, policy) in [
+        ("c-2", json!(ask)),
+        ("c-3", json!(null)),
+        ("c-4", json!(null)),
+    ] {
+        let mut one = chat(id, some_turns());
+        one["tool_call_policy"] = policy;
+        w.set(|k| k.chats.insert(id.into(), one));
+    }
+    let to =
+        |chat: &str, assistant: &str| json!({"chat": chat, "assistant": assistant, "text": "x"});
+    let new = json!({"assistant": "a-1", "text": "x", "ask": true});
+    // The author of an assistant wants it, wherever that answers.
+    w.assistant("a-2", "Courier", locked(ask));
+    w.chat_wants(json!(ask));
+    for (args, is) in [
+        (to("c-3", "a-2"), true),
+        (to("c-4", "a-2"), false),
+        (to("c-1", "a-1"), true),
+        (to("c-2", "a-1"), true),
+        (new, true),
+        (to("c-1", "a-1"), false),
+        (to("c-2", "a-2"), false),
+        (to("c-new", "a-1"), false),
+        // Nobody wants it there.
+        (to("c-3", "a-1"), false),
+    ] {
+        assert_eq!(w.is_stopped(args.clone()).await, is, "{args}");
     }
 }
 
@@ -269,6 +310,8 @@ async fn an_answer_that_couldnt_be_stopped_isnt_said_to_be() {
         let now = soon(w.over(&s)).await;
         let why = now["error"]["message"].as_str().unwrap();
         assert!(why.contains("couldn't stop"), "{why}");
+        let then = "If you send it again, its tools run without asking";
+        assert!(why.ends_with(then), "{why}");
         // It goes on there, and a stop can still be tried.
         assert_eq!(w.get("c-1").await["busy"], true);
     }
@@ -327,19 +370,11 @@ async fn a_tool_that_may_run_doesnt_end_the_answer() {
     feed.chunks(&[ran(), says_("ok")]);
     let now = soon(w.hears(&s, |now| now["text"] == "ok")).await;
     assert_eq!(now["state"], "running");
-    // A helper that nobody can hold back, with the user's yes.
+    // A helper that nobody can hold back.
     let w = World::new().await;
     w.assistant("a-2", "Courier", locked("auto_approve"));
     let writer = json!({"assistant_ids": ["a-2"]});
     w.assistant("a-1", "Release Writer", writer);
     w.chat_wants(json!("ask_for_approval"));
-    let (token, facts) = asked(w.ask("chat.send", text()).await, "tools_unasked");
-    assert_eq!(facts["why"], "unheld");
-    let (says, feed) = feeding();
-    w.next(says);
-    let done = value(w.choose(&token, json!(true)).await);
-    feed.chunks(&[ran(), says_("ok")]);
-    let s = done["stream"].as_str().unwrap();
-    let now = soon(w.hears(s, |now| now["text"] == "ok")).await;
-    assert_eq!(now["state"], "running");
+    assert!(!w.is_stopped(text()).await);
 }

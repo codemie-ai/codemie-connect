@@ -151,10 +151,8 @@ async fn one_without_a_model_brings_the_default_of_its_project() {
         let mut a = json!({"project": project, "is_global": false});
         let own = a.as_object_mut().unwrap();
         own.extend(more.as_object().unwrap().clone());
-        let found = loose(c, under, time, &all, &[&a], &[]).await;
-        found.map(|l| l.into_iter().map(|l| l.id).collect::<Vec<_>>())
+        is_loose(c, under, time, &all, &[&a], &[]).await
     };
-    let small = [Some("small".to_string())];
     // Nobody picked one, and the server doesn't say which will run.
     for none in [
         json!({}),
@@ -163,24 +161,23 @@ async fn one_without_a_model_brings_the_default_of_its_project() {
         // What its author wrote down can't be used there.
         json!({"effective_llm_model": null, "llm_model_type": "large"}),
     ] {
-        assert_eq!(found("pier", none.clone()).await.unwrap(), small, "{none}");
-        assert_eq!(found("harbor", none.clone()).await.unwrap(), [], "{none}");
+        assert!(found("pier", none.clone()).await.unwrap(), "{none}");
+        assert!(!found("harbor", none.clone()).await.unwrap(), "{none}");
         // One for everybody goes by the server's default.
         let mut shared = none.clone();
         shared["is_global"] = json!(true);
-        assert_eq!(found("pier", shared).await.unwrap(), [], "{none}");
+        assert!(!found("pier", shared).await.unwrap(), "{none}");
     }
     // A default nobody can pick any more runs all the same, and no list marks it. One that is turned
     // off doesn't: the server takes another one.
-    let old = [Some("old".to_string())];
-    assert_eq!(found("quay", json!({})).await.unwrap(), old);
+    assert!(found("quay", json!({})).await.unwrap());
     let known = json!({"effective_llm_model": "large"});
-    assert_eq!(found("quay", known.clone()).await.unwrap(), []);
+    assert!(!found("quay", known.clone()).await.unwrap());
     // Settings the account may not see could name any.
-    assert_eq!(found("closed", json!({})).await.unwrap(), [None]);
+    assert!(found("closed", json!({})).await.unwrap());
     assert_eq!(found("broken", json!({})).await.unwrap_err().code, "server");
     // Where the server says which one runs, no project is read.
-    assert_eq!(found("broken", known).await.unwrap(), []);
+    assert!(!found("broken", known).await.unwrap());
 }
 
 /// Where a pick isn't allowed, a project's default can take its place.
@@ -201,40 +198,28 @@ async fn a_pick_brings_the_defaults_of_the_projects() {
             .map(|p| json!({"project": p[0], "is_global": p[1], "effective_llm_model": "large"}))
             .collect();
         let assistants: Vec<&Value> = assistants.iter().collect();
-        let found = loose(c, under, time, &all, &assistants, picks).await;
-        found.map(|l| l.into_iter().map(|l| l.id).collect::<Vec<_>>())
+        is_loose(c, under, time, &all, &assistants, picks).await
     };
-    let small = vec![Some("small".to_string())];
     let pier = json!(["pier", false]);
     let harbor = json!(["harbor", false]);
-    assert_eq!(
-        found(&[harbor.clone(), pier.clone()], &["large"])
-            .await
-            .unwrap(),
-        small
-    );
+    let both = [harbor.clone(), pier.clone()];
+    assert!(found(&both, &["large"]).await.unwrap());
     // Nothing takes the place of a pick nobody made, or of one in an assistant for everybody.
-    assert_eq!(found(std::slice::from_ref(&pier), &[]).await.unwrap(), []);
-    assert_eq!(
-        found(&[json!(["pier", true])], &["large"]).await.unwrap(),
-        []
-    );
-    assert_eq!(found(&[harbor], &["large"]).await.unwrap(), []);
+    assert!(!found(std::slice::from_ref(&pier), &[]).await.unwrap());
+    let everywhere = [json!(["pier", true])];
+    assert!(!found(&everywhere, &["large"]).await.unwrap());
+    assert!(!found(&[harbor], &["large"]).await.unwrap());
     // One whose settings the account may not see could have any.
-    assert_eq!(
-        found(&[json!(["closed", false])], &["large"])
-            .await
-            .unwrap(),
-        [None]
-    );
+    let closed = [json!(["closed", false])];
+    assert!(found(&closed, &["large"]).await.unwrap());
     let failed = found(&[json!(["broken", false])], &["large"]).await;
     assert_eq!(failed.unwrap_err().code, "server");
     // One that a project doesn't offer is replaced there, and its list needn't mark with which.
     let cove = [json!(["cove", false])];
-    assert_eq!(found(&cove, &["large"]).await.unwrap(), [None]);
-    assert_eq!(found(&cove, &["other"]).await.unwrap(), []);
+    assert!(found(&cove, &["large"]).await.unwrap());
+    assert!(!found(&cove, &["other"]).await.unwrap());
     let everywhere = [json!(["cove", true])];
-    assert_eq!(found(&everywhere, &["large"]).await.unwrap(), []);
+    assert!(!found(&everywhere, &["large"]).await.unwrap());
 }
 
 #[tokio::test]
@@ -245,23 +230,17 @@ async fn a_model_that_isnt_a_name_is_unknown() {
     for (own, want) in [
         (
             json!({"effective_llm_model": "large", "llm_model_type": "gone"}),
-            vec![],
+            false,
         ),
         (
             json!({"effective_llm_model": null, "llm_model_type": "gone"}),
-            vec![Some("gone".into())],
+            true,
         ),
-        (
-            json!({"effective_llm_model": {"name": "large"}}),
-            vec![None],
-        ),
-        (json!({}), vec![]),
+        (json!({"effective_llm_model": {"name": "large"}}), true),
+        (json!({}), false),
     ] {
-        let found = loose(c, 0, Duration::ZERO, &all, &[&own], &[])
-            .await
-            .unwrap();
-        let ids: Vec<Option<String>> = found.into_iter().map(|l| l.id).collect();
-        assert_eq!(ids, want, "{own}");
+        let found = is_loose(c, 0, Duration::ZERO, &all, &[&own], &[]).await;
+        assert_eq!(found.unwrap(), want, "{own}");
     }
 }
 

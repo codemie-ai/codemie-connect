@@ -177,9 +177,12 @@ async fn to_the_end(c: &Codemie, stream: &Arc<Stream>, mut begin: Begin) {
 }
 
 /// Stops an answer whose tools run though the server was told to ask before each of them. From now
-/// on nothing counts as waiting there, for as long as this account is in use.
+/// on nothing counts as waiting there, for as long as this account is in use, and nobody asks
+/// before the next message.
 async fn end_unasked(c: &Codemie, stream: &Arc<Stream>) {
-    c.held_under(stream.under, |held| held.chats.unguarded = true);
+    c.held_under(stream.under, |held| {
+        held.chats.tools.ran_unasked(&stream.chat)
+    });
     stream.stop();
     // The server says yes to a stop also when it reaches nobody; the stored chat knows.
     let is_over = abort(c, &stream.chat, stream.under).await.is_ok()
@@ -190,6 +193,7 @@ async fn end_unasked(c: &Codemie, stream: &Arc<Stream>) {
             "CodeMie ran a tool without asking, and Connect couldn't stop this answer. It may go on there"
         }
     };
+    let why = format!("{why}. If you send it again, its tools run without asking");
     let why = Fail::new("server", why);
     stream.finish_as_heard(State::Error, Some(why)).await;
 }

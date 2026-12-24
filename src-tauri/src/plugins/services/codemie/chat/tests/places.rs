@@ -86,13 +86,7 @@ impl World {
     async fn is_known(&self) -> bool {
         let (token, facts) = asked(self.ask("chat.review", it()).await, "tools");
         let _ = self.choose(&token, Value::Null).await;
-        if facts["whole"] == true {
-            return true;
-        }
-        let (token, facts) = asked(self.ask("chat.deny", it()).await, "tools_unasked");
-        let _ = self.choose(&token, Value::Null).await;
-        assert_eq!(facts["why"], "elsewhere");
-        false
+        facts["whole"] == true
     }
 }
 

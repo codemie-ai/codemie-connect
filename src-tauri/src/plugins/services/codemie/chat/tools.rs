@@ -1,95 +1,33 @@
 //! Which tools may run in a chat, and the user's choice.
 //!
-//! Three things a user can say, each in Connect's own dialog:
+//! Two things a user can say, each in Connect's own dialog:
 //!
 //! - *These calls may run*: `review` has it.
 //! - *All tools may run in this chat with this assistant* (`Choice`), kept in
 //!   `<private>/codemie/tools.json` until the account signs out or the plugin goes that asked. It
 //!   holds as long as nobody made the chat or the assistant stricter since.
-//! - *These tools run without asking* (`Question`), where nobody can hold them back, or more of
-//!   them come than the user knew (`Why`). It is kept in memory, for one plugin and one list of
-//!   what brings tools. A message that adds less than the one it was about needs no other.
 //!
-//! Everything else follows from the server's word, read afresh, and where that isn't clear the
-//! stricter reading counts.
+//! Where nobody can hold tools back a message goes all the same: that some run unasked is what the
+//! plugin was given, and its pages show where. Everything else follows from the server's word, read
+//! afresh, and where that isn't clear the stricter reading counts.
 use super::super::session::{private_file, Held};
 use super::*;
-use crate::plugins::services::cas::sha_hex;
 use crate::plugins::services::settings::write_private;
 use std::collections::HashSet;
 
-/// The most chats with a choice, and yeses and stopped pauses that are remembered.
+/// The most chats of each kind that are remembered.
 const CHOICES: usize = 500;
-const AGREED: usize = 1000;
-/// The most lines that say what brings tools.
-const LINES: usize = 300;
-
-/// What a message adds to what its assistant has. Each can bring tools.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Adds {
-    pub skills: Vec<String>,
-    pub sources: Vec<String>,
-    pub web: Option<bool>,
-    pub code: Option<bool>,
-    pub images: Option<bool>,
-    /// As tokens.
-    pub files: Vec<String>,
-}
-
-impl Adds {
-    /// Whether a yes to these is one to `now` too, which surely brings nothing more then. The skills
-    /// aside: those are in the list of what brings tools.
-    fn cover(&self, now: &Adds) -> bool {
-        // What isn't said is as the chat or the assistant has it: on at most, but maybe on.
-        let switch = |yes: Option<bool>, now: Option<bool>| {
-            yes == Some(true) || now == Some(false) || now == yes
-        };
-        // A message without any gets the assistant's own in their place.
-        let sources = match now.sources.is_empty() {
-            true => self.sources.is_empty(),
-            false => now.sources.iter().all(|id| self.sources.contains(id)),
-        };
-        sources
-            && switch(self.web, now.web)
-            && switch(self.code, now.code)
-            && switch(self.images, now.images)
-            && now.types().is_subset(&self.types())
-    }
-
-    /// The types of its files. Connect goes by these only, not by how many there are or by their
-    /// names; one it can't read counts as none.
-    fn types(&self) -> HashSet<String> {
-        let of = |f: &String| history::file(f)["type"].to_string();
-        self.files.iter().map(of).collect()
-    }
-
-    fn brings_tools(&self) -> bool {
-        !self.skills.is_empty() || !self.lines().is_empty()
-    }
-
-    /// As lines for a dialog, the skills aside.
-    fn lines(&self) -> Vec<Value> {
-        let on = |on: Option<bool>, kind: &str| (on == Some(true)).then(|| line(kind, None));
-        let many = |n: usize, kind: &str| (n > 0).then(|| counted(kind, n));
-        let all = [
-            on(self.web, "web"),
-            on(self.code, "code"),
-            on(self.images, "images"),
-            many(self.sources.len(), "sources"),
-            many(self.files.len(), "files"),
-        ];
-        all.into_iter().flatten().collect()
-    }
-}
+/// Where the choices are in their file. An earlier version had them under `chats`: it still asked
+/// about what a message brings along, so those were to less, and count for nothing.
+const NOTED: &str = "choices";
 
 /// How a message was sent.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sent {
     pub policy: Policy,
-    pub adds: Adds,
     /// The model it asked for.
     pub model: Option<String>,
-    /// Every tool waits, of its assistant and of all helpers, by all that the server says.
+    /// Every tool has to wait, so the answer ends when one runs unasked.
     pub strict: bool,
 }
 
@@ -134,22 +72,12 @@ pub(in super::super) struct Choices {
     /// The file was read.
     loaded: bool,
     chosen: Vec<Choice>,
-    /// The questions that were answered with yes.
-    agreed: Vec<Yes>,
     /// The pauses the user ended by stopping the answer. The server lets the calls wait until the
     /// next message.
     stopped: HashMap<String, Paused>,
-}
-
-/// A yes to a question, and how long it is good.
-struct Yes {
-    /// What it was about, as in the `Question`.
-    key: String,
-    adds: Adds,
-    /// As long as the plugin is there whose dialog it was.
-    plugin: String,
-    /// And, when it was about one chat, until that is cleared or deleted.
-    chat: Option<String>,
+    /// The chats in which the server ran a tool without asking, though Connect had told it to ask
+    /// before each. An administrator can turn off what asks, and no client is told.
+    unguarded: HashSet<String>,
 }
 
 /// The ids of the calls that wait for the user.
@@ -172,6 +100,28 @@ impl Choices {
     /// Another answer begins in this chat.
     pub fn is_sent(&mut self, chat: &str) {
         self.stopped.remove(chat);
+    }
+
+    /// The server ran a tool that had to wait, and the user is told so in this chat.
+    pub fn ran_unasked(&mut self, chat: &str) {
+        if self.unguarded.len() >= CHOICES {
+            self.unguarded.clear();
+        }
+        self.unguarded.insert(chat.into());
+    }
+
+    /// Whether it did so anywhere. Then nothing counts as waiting, in no chat.
+    pub fn is_unguarded(&self) -> bool {
+        !self.unguarded.is_empty()
+    }
+
+    /// Whether the user was told where it matters: in this chat (`None`: a new one) when that asks
+    /// before every tool by itself, else in any.
+    pub fn is_told(&self, chat: Option<&str>, asks: bool) -> bool {
+        match asks {
+            true => chat.is_some_and(|chat| self.unguarded.contains(chat)),
+            false => self.is_unguarded(),
+        }
     }
 }
 
@@ -209,7 +159,7 @@ impl Codemie {
             let noted = noted.filter(|v| mark.is_some_and(|mark| v["account"] == mark));
             let chosen = noted
                 .iter()
-                .flat_map(|v| items(&v["chats"]).filter_map(Choice::of));
+                .flat_map(|v| items(&v[NOTED]).filter_map(Choice::of));
             held.chats.tools.chosen = chosen.take(CHOICES).collect();
             held.chats.tools.loaded = true;
         }
@@ -231,7 +181,7 @@ impl Codemie {
             .as_ref()
             .ok_or_else(|| Fail::of("signed_out"))?;
         let all: Vec<Value> = chosen.iter().map(Choice::json).collect();
-        let noted = json!({"account": account.mark(), "chats": all});
+        let noted = json!({"account": account.mark(), NOTED: all});
         write_private(&self.tools_file(), &noted).map_err(|e| {
             log::warn!("[codemie] the allowed tools weren't kept: {}", e.message);
             Fail::new("server", "Connect can't save your choice")
@@ -265,7 +215,6 @@ impl Codemie {
     /// by its name.
     pub(in super::super) fn forget_plugin(&self, plugin: &str) {
         let mut held = self.held();
-        held.chats.tools.agreed.retain(|yes| yes.plugin != plugin);
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.plugin != plugin);
         if self.choose(&mut held, others).is_err() {
             // Better none than one too many.
@@ -276,10 +225,7 @@ impl Codemie {
 
     /// The chat is gone, or all that was said in it.
     pub(super) fn forget_choices(&self, held: &mut Held, chat: &str) {
-        let tools = &mut held.chats.tools;
-        tools.stopped.remove(chat);
-        let is_its = |yes: &Yes| yes.chat.as_deref() == Some(chat);
-        tools.agreed.retain(|yes| !is_its(yes));
+        held.chats.tools.stopped.remove(chat);
         let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
         if self.choose(held, others).is_err() {
             others(&mut held.chats.tools.chosen);
@@ -335,230 +281,6 @@ pub(super) fn ask(
         Some(place) => place.ask(kind, facts, then),
         None => c.ask(&who.p.id, kind, facts, then),
     }
-}
-
-// ------------------------------------------------------------------ tools that nobody holds back
-
-/// Why tools run with fewer questions than the user may think.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Why {
-    /// Nobody can hold them back as far as that. True for every chat.
-    Unheld,
-    /// The same, because this server ran one that it was told to ask about.
-    Server,
-    /// The user lets all tools run in this chat, and this message brings more of them.
-    Adds,
-    /// The answer goes on with the policy its message was sent with.
-    Before,
-    /// Connect didn't send the message, so nobody here knows with which.
-    Elsewhere,
-}
-
-impl Why {
-    fn word(self) -> &'static str {
-        match self {
-            Why::Unheld => "unheld",
-            Why::Server => "server",
-            Why::Adds => "adds",
-            Why::Before => "before",
-            Why::Elsewhere => "elsewhere",
-        }
-    }
-}
-
-/// “These tools run without asking.”
-#[derive(Debug)]
-pub(in super::super) struct Question {
-    /// One plugin, one assistant, one reason and one list of what brings tools, but for what the
-    /// message adds.
-    pub key: String,
-    pub(super) adds: Adds,
-    /// The chat, when a yes is for that one only.
-    chat: Option<String>,
-    under: u64,
-    facts: Value,
-}
-
-/// What goes on after a yes to it. Everything is read again then.
-pub(in super::super) enum Go {
-    Send(Box<send::Message>),
-    Deny(String),
-}
-
-impl Go {
-    /// As the account of `under`, which the yes was given for.
-    pub async fn on(
-        self,
-        s: &Arc<Services>,
-        who: &Caller,
-        under: u64,
-        place: &Place<'_>,
-    ) -> Result<Reply, Fail> {
-        match self {
-            Go::Send(message) => send::go(s, who, *message, under, Some(place)).await,
-            Go::Deny(chat) => review::refuse(s, who, &chat, under, Some(place)).await,
-        }
-    }
-}
-
-impl Question {
-    pub fn ask(
-        self,
-        c: &Codemie,
-        who: &Caller,
-        place: Option<&Place<'_>>,
-        go: Go,
-    ) -> Result<Reply, Fail> {
-        let facts = self.facts.clone();
-        ask(
-            c,
-            who,
-            place,
-            "tools_unasked",
-            facts,
-            Then::Unasked(self, go),
-        )
-    }
-
-    /// What brings the tools, for a dialog about something else. What was left out is the last line.
-    pub fn lines(&self) -> Vec<Value> {
-        let mut lines: Vec<Value> = items(&self.facts["tools"]).cloned().collect();
-        if self.facts["more"] != json!(0) {
-            let mut more = line("more", None);
-            more["count"] = self.facts["more"].clone();
-            lines.push(more);
-        }
-        lines
-    }
-
-    /// The user said yes, as the account it gives. It is good until that one signs out or the
-    /// plugin goes.
-    pub fn agreed(self, c: &Codemie, who: &Caller) -> Result<u64, Fail> {
-        c.still_under(self.under)?;
-        let mut held = c.held();
-        if held.generation != self.under {
-            return Err(Fail::of("cancelled"));
-        }
-        c.still_loaded(who)?;
-        let agreed = &mut held.chats.tools.agreed;
-        if agreed.len() >= AGREED {
-            agreed.clear();
-        }
-        agreed.push(Yes {
-            key: self.key,
-            adds: self.adds,
-            plugin: who.p.id.clone(),
-            chat: self.chat,
-        });
-        Ok(self.under)
-    }
-}
-
-/// Where a question comes up.
-#[derive(Clone, Copy)]
-pub(super) struct Where<'a> {
-    pub who: &'a Caller,
-    pub assistant: &'a str,
-    pub tree: &'a Tree,
-    /// `None`: a new one.
-    pub chat: Option<&'a str>,
-    pub under: u64,
-}
-
-/// The question to ask before a message is sent like this, unless its tools can be held back that
-/// far, or the user said yes already.
-pub(super) async fn unheld(
-    c: &Codemie,
-    at: Where<'_>,
-    sent: &Sent,
-) -> Result<Option<Question>, Fail> {
-    let applies = at.tree.applied(sent.policy).policy;
-    // Where the user lets all tools run, that was about tools that could be held back.
-    let can_wait = at.tree.applied(Policy::Smart).policy > Policy::Auto;
-    let (why, of) = if at.tree.is_unguarded() {
-        (Why::Server, Value::Null)
-    } else if !can_wait || applies < sent.policy {
-        (Why::Unheld, Value::Null)
-    } else if applies == Policy::Auto && sent.adds.brings_tools() {
-        (Why::Adds, json!(at.chat))
-    } else {
-        return Ok(None);
-    };
-    question(c, at, why, applies, &sent.adds, of).await
-}
-
-/// The question to ask before the answer with this `key` goes on. `sent`: how its message was sent,
-/// when Connect knows. The server keeps to that, whatever is `wanted` by now.
-pub(super) async fn goes_on(
-    c: &Codemie,
-    at: Where<'_>,
-    key: &Option<String>,
-    sent: Option<&Sent>,
-    wanted: Policy,
-) -> Result<Option<Question>, Fail> {
-    let of = json!([at.chat, key]);
-    let weakest = |policy| at.tree.applied(policy).policy;
-    match sent {
-        None => {
-            // All that isn't asked for in any case.
-            let applies = weakest(Policy::Auto).min(Policy::Smart);
-            question(c, at, Why::Elsewhere, applies, &Adds::default(), of).await
-        }
-        Some(sent) if weakest(sent.policy) < weakest(wanted) => {
-            question(c, at, Why::Before, weakest(sent.policy), &sent.adds, of).await
-        }
-        Some(sent) => unheld(c, at, sent).await,
-    }
-}
-
-/// Asks unless the user said yes to just this, or to more that a message adds: for these reasons, of
-/// this chat or answer (`of`), with these tools. One yes has to do: two together are none.
-async fn question(
-    c: &Codemie,
-    at: Where<'_>,
-    why: Why,
-    applies: Policy,
-    adds: &Adds,
-    of: Value,
-) -> Result<Option<Question>, Fail> {
-    let (mut tools, print) = at.tree.brings(c, &adds.skills).await?;
-    let plugin = &at.who.p;
-    let key = json!([
-        plugin.id,
-        at.assistant,
-        why.word(),
-        of,
-        applies.word(),
-        print,
-    ]);
-    let key = sha_hex(key.to_string().as_bytes());
-    {
-        let held = c.held();
-        let mut agreed = held.chats.tools.agreed.iter();
-        let said = agreed.any(|yes| yes.key == key && yes.adds.cover(adds));
-        if held.generation == at.under && said {
-            return Ok(None);
-        }
-    }
-    let lines = adds.lines();
-    // What both have, such as pictures, is said once. A number is of other things than its own.
-    tools.retain(|l| l["count"].is_number() || !lines.contains(l));
-    let left_out = (tools.len() + lines.len()).saturating_sub(LINES);
-    tools.truncate(LINES.saturating_sub(lines.len()));
-    tools.extend(lines);
-    let facts = json!({
-        "plugin": plugin.name, "assistant": at.tree.name(), "why": why.word(),
-        "policy": applies.word(), "tools": tools, "more": left_out,
-    });
-    let is_general = matches!(why, Why::Unheld | Why::Server);
-    let chat = at.chat.filter(|_| !is_general);
-    Ok(Some(Question {
-        key,
-        adds: adds.clone(),
-        chat: chat.map(String::from),
-        under: at.under,
-        facts,
-    }))
 }
 
 // ------------------------------------------------------------------ the policy of a chat

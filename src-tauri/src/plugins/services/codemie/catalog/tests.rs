@@ -566,8 +566,8 @@ async fn long_lists_take_a_moment() {
         .map(|i| json!({"id": id(MANY - i), "name": "One"}))
         .collect();
     let mut long = listed("a-2");
-    long["skill_ids"] = json!(ids);
-    long["skills"] = json!(named);
+    long["assistant_ids"] = json!(ids);
+    long["nested_assistants"] = json!(named);
     let server = Server::codemie_with(move |r| match r.path() {
         "/v1/assistants" => Answer::json(json!({"data": [card]})),
         "/v1/assistants/categories" => Answer::json(json!(named)),
@@ -580,7 +580,7 @@ async fn long_lists_take_a_moment() {
     let got = call(&env, "assistants.list", json!({"scope": "mine"})).await;
     let categories = got.unwrap()["items"][0]["categories"].clone();
     assert_eq!(categories.as_array().unwrap().len(), MANY - 1);
-    policy::tests::policy_of(&env.services.codemie, "a-2", &[])
+    policy::tests::policy_of(&env.services.codemie, "a-2")
         .await
         .unwrap();
     let took = before.elapsed();

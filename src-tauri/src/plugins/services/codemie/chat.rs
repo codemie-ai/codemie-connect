@@ -10,7 +10,7 @@
 //! chat and assistant as they are read just before, never on the plugin's word. The calls that
 //! belong together (reading a policy, sending the message) go to one account: `under` is the
 //! generation they began with, and none of them reaches another one.
-use super::catalog::{counted, line, strictly, Crew, Ground, Policy, Tree, BESIDE};
+use super::catalog::{strictly, Crew, Ground, Policy, Tree, BESIDE};
 use super::history::{fit, settle, window, Answer, Chat, Names, State, Turn};
 use super::*;
 use futures_util::future::join_all;
@@ -54,15 +54,10 @@ pub(super) struct Kept {
     pub streams: Streams,
     pub histories: Histories,
     pub tools: tools::Choices,
-    /// The server ran a tool without asking, though Connect had told it to ask before each. An
-    /// administrator can turn off what asks, and no client is told.
-    pub unguarded: bool,
 }
 
 /// A yes that is waited for.
 pub(super) enum Then {
-    /// The user said that tools may run unasked: then the message, or the refusal, goes.
-    Unasked(tools::Question, tools::Go),
     Review(Box<review::Review>),
     Policy(tools::Change),
     Delete(Doomed),
@@ -153,11 +148,6 @@ pub(super) async fn answer(
 ) -> Result<Reply, Fail> {
     let c = &s.codemie;
     match then {
-        Then::Unasked(question, go) => {
-            said_yes(&choice)?;
-            let under = question.agreed(c, who)?;
-            go.on(s, who, under, place).await
-        }
         Then::Review(review) => review.answered(s, who, place, choice).await,
         Then::Policy(change) => {
             said_yes(&choice)?;
@@ -558,7 +548,7 @@ async fn tree(
 }
 
 /// The assistants of a chat with the policy that applies to each: `null` for one that can't be read
-/// in time, or isn't looked at because they are many. A message to it is asked about as ever.
+/// in time, or isn't looked at because they are many.
 async fn members(c: &Codemie, who: &Caller, chat: &Chat, under: u64) -> Value {
     let until = Instant::now() + POLICIES;
     let ground = tokio::time::timeout_at(until, Ground::read(c, under)).await;

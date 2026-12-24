@@ -8,7 +8,7 @@ use super::super::catalog::Applied;
 use super::super::stream::Live;
 use super::follow::{follow, Begin};
 use super::streams::{About, Slot, Stream};
-use super::tools::{ask, goes_on, wanted, Choice, Go, Question, Sent, Where};
+use super::tools::{ask, wanted, Choice, Sent};
 use super::*;
 use reqwest::Response;
 use std::collections::HashSet;
@@ -209,8 +209,6 @@ struct Terms {
     whole: bool,
     /// A script that is started here can use the assistant's other tools, and nobody is asked.
     scripts: bool,
-    /// Tools that run unasked once the answer goes on.
-    unasked: Option<Question>,
     /// What the assistant's author wants.
     own: Policy,
 }
@@ -228,25 +226,15 @@ impl Terms {
         let scripts = tree.has_script_tools() && pause.calls.iter().any(Waits::is_script);
         let alone = |sent: &Sent| goes_on_alone(&tree, sent, now);
         let whole = !scripts && sent.as_ref().is_some_and(alone);
-        let at = Where {
-            who,
-            assistant: &pause.assistant,
-            tree: &tree,
-            chat: Some(&pause.chat),
-            under: pause.under,
-        };
-        let unasked = goes_on(c, at, &pause.answer.key, sent.as_ref(), now).await?;
         Ok(Terms {
             whole,
             scripts,
-            unasked,
             own,
         })
     }
 
     fn is_same(&self, other: &Terms) -> bool {
-        let about = |t: &Terms| t.unasked.as_ref().map(|q| (q.key.clone(), q.adds.clone()));
-        let of = |t: &Terms| (t.whole, t.scripts, about(t));
+        let of = |t: &Terms| (t.whole, t.scripts);
         of(self) == of(other)
     }
 }
@@ -330,7 +318,6 @@ impl Review {
         let facts = json!({
             "plugin": who.p.name, "chat": pause.name, "assistant": pause.called, "calls": calls,
             "whole": terms.whole,
-            "unasked": terms.unasked.as_ref().map(Question::lines),
         });
         let review = Review {
             pause,
@@ -461,55 +448,20 @@ pub(super) async fn review(s: &Arc<Services>, who: &Caller, chat: String) -> Res
     Review::ask(s, who, None, found, None).await
 }
 
-/// `chat.deny`.
+/// `chat.deny`: refuses all calls that wait. The assistant goes on without them.
 pub(super) async fn deny(s: &Arc<Services>, who: &Caller, chat: String) -> Result<Reply, Fail> {
-    let under = s.codemie.session()?.generation;
-    refuse(s, who, &chat, under, None).await
-}
-
-/// Refuses all calls that wait. The assistant goes on without them, so tools that nobody can hold
-/// back are asked about first, as before a message.
-pub(super) async fn refuse(
-    s: &Arc<Services>,
-    who: &Caller,
-    chat: &str,
-    under: u64,
-    place: Option<&Place<'_>>,
-) -> Result<Reply, Fail> {
     let c = &s.codemie;
-    let slot = c.take_place(Some(chat), under)?;
-    let going = c.held().chats.streams.going_in(chat);
+    let under = c.session()?.generation;
+    let slot = c.take_place(Some(&chat), under)?;
+    let going = c.held().chats.streams.going_in(&chat);
     let mut calls = going.iter().flat_map(|s| s.look(Live::waiting)).collect();
-    let done = refuse_in(s, who, (chat, under), (place, &slot), &mut calls).await;
-    unless_stopped(s, &slot, (chat, under), calls, done).await
-}
-
-async fn refuse_in(
-    s: &Arc<Services>,
-    who: &Caller,
-    (chat, under): (&str, u64),
-    (place, slot): (Option<&Place<'_>>, &Slot<'_>),
-    calls: &mut Vec<String>,
-) -> Result<Reply, Fail> {
-    let c = &s.codemie;
-    // Again when something changed while the rest was read.
-    for _ in 0..3 {
-        let (found, pause) = Pause::read(c, chat, under).await?;
-        *calls = pause.ids();
-        let terms = Terms::read(c, who, &found, &pause).await?;
-        if let Some(question) = terms.unasked {
-            slot.still()?;
-            return question.ask(c, who, place, Go::Deny(pause.chat));
-        }
-        if !pause.is_still(c, &found).await? {
-            continue;
-        }
-        if let Some(place) = place {
-            place.free();
-        }
-        return go_on(s, who, slot, &pause, &HashSet::new(), None).await;
-    }
-    Err(Fail::of("busy"))
+    let refusing = async {
+        let (_, pause) = Pause::read(c, &chat, under).await?;
+        calls = pause.ids();
+        go_on(s, who, &slot, &pause, &HashSet::new(), None).await
+    };
+    let done = refusing.await;
+    unless_stopped(s, &slot, (&chat, under), calls, done).await
 }
 
 /// Sends the decisions on a pause and follows the answer that goes on: with the plugin's stream

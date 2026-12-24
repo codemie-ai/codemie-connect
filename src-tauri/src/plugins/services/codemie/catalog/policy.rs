@@ -5,17 +5,14 @@
 //! assistant that runs outside CodeMie, or on a model without tool calls of its own (`models`),
 //! knows no policy at all. So the weakest of them all is what applies, each is read afresh, and
 //! where Connect can't look nothing is promised.
-use super::brings::Brings;
-use super::models::{loose, List, Loose};
+use super::models::{is_loose, List};
 use super::*;
 use std::future::Future;
 
 /// The most helpers that are read, and how many levels of them.
 const HELPERS: usize = 20;
 const LEVELS: usize = 3;
-/// The most skills that are read.
-const MANY_SKILLS: usize = 20;
-/// How long an assistant, all its helpers and their skills may take together.
+/// How long an assistant and all its helpers may take together.
 const TIME: Duration = Duration::from_secs(30);
 
 /// Which tool calls wait for a yes. The later, the stricter.
@@ -99,8 +96,8 @@ pub struct Crew {
 pub struct Tree {
     now: Arc<Now>,
     helpers: Helpers,
-    /// The models on which nothing waits.
-    loose: Vec<Loose>,
+    /// One of the models that may run them is one on which nothing waits.
+    loose: bool,
     /// The server ran a tool that it was told to ask about, so nothing waits there at all.
     unguarded: bool,
 }
@@ -134,12 +131,12 @@ impl Crew {
         let picks: Vec<&str> = picks.into_iter().flatten().collect();
         let (now, helpers) = (self.now, self.helpers);
         let all: Vec<&Value> = helpers.read.iter().chain([&now.assistant]).collect();
-        let loose = loose(c, now.under, now.left(), &self.models, &all, &picks).await?;
+        let loose = is_loose(c, now.under, now.left(), &self.models, &all, &picks).await?;
         Ok(Tree {
             now,
             helpers,
             loose,
-            unguarded: c.held().chats.unguarded,
+            unguarded: c.held().chats.tools.is_unguarded(),
         })
     }
 }
@@ -168,8 +165,7 @@ impl Tree {
         let known = |word: &Value| Policy::of(word).unwrap_or(Policy::Auto);
         let floor = known(&approvals["settings"]["min_tool_call_policy"]);
         let weakest = all().map(|a| known(own(a)).max(floor)).min()?;
-        let whole = self.helpers.hidden.is_empty() && self.helpers.more.is_empty();
-        (whole || weakest == Policy::Auto).then_some(weakest)
+        (!self.helpers.others || weakest == Policy::Auto).then_some(weakest)
     }
 
     /// How strict its author wants it.
@@ -182,39 +178,27 @@ impl Tree {
         self.now.applied(&self.helpers, self.waits(), sent)
     }
 
-    /// Whether no tool is started past all policies, as far as anybody knows.
-    fn waits(&self) -> bool {
-        self.loose.is_empty() && self.now.quick().is_none() && !self.unguarded
+    /// Whether every tool waits when each is to be asked about: by all that the server says, also
+    /// when it ran one all the same.
+    pub fn asks_for_all(&self) -> bool {
+        let applied = self.now.applied(&self.helpers, self.is_held(), Policy::Ask);
+        applied.policy == Policy::Ask
     }
 
-    pub fn is_unguarded(&self) -> bool {
-        self.unguarded
+    /// Whether no tool is started past all policies, by all that the server says.
+    fn is_held(&self) -> bool {
+        !self.loose && !self.now.is_quick()
+    }
+
+    /// The same, as far as anybody knows.
+    fn waits(&self) -> bool {
+        self.is_held() && !self.unguarded
     }
 
     /// Whether a script in the workspace may use the other tools of its assistant. Those calls
     /// never come to a policy: only the start of the script does.
     pub fn has_script_tools(&self) -> bool {
         self.now.may_have("features:workspaceScriptBridge")
-    }
-
-    /// All that can bring tools, as lines for a dialog, first what Connect can't know; and a
-    /// fingerprint, which is another one when something in that list comes, goes or is renamed, or
-    /// an MCP server is pointed elsewhere, or the server may pick tools by itself now; and the same
-    /// when only the order changes. `skills`: those a message adds. All of them are read for this.
-    pub async fn brings(
-        &self,
-        c: &Codemie,
-        skills: &[String],
-    ) -> Result<(Vec<Value>, String), Fail> {
-        for skill in skills {
-            api::id(skill)?;
-        }
-        let read = self.now.skills(c, &self.helpers, skills).await?;
-        Ok(self.lines(skills, &read))
-    }
-
-    fn lines(&self, added: &[String], read: &Skills) -> (Vec<Value>, String) {
-        Brings::of(&self.now, &self.helpers, &self.loose, added, read)
     }
 }
 
@@ -225,7 +209,7 @@ pub(super) struct Now {
     pub(super) assistant: Value,
     config: Arc<Value>,
     /// The account they were read as.
-    pub(super) under: u64,
+    under: u64,
     /// When the time for its helpers is over.
     until: Instant,
 }
@@ -245,29 +229,10 @@ async fn config(c: &Codemie, under: u64) -> Result<Arc<Value>, Fail> {
 
 /// The helpers of an assistant and theirs, each once.
 #[derive(Default)]
-pub(super) struct Helpers {
-    pub read: Vec<Value>,
-    /// Those the account may not read, as the one they help shows them.
-    pub hidden: Vec<Value>,
-    /// Those that are too many or too deep, the same way. What helps them wasn't looked at.
-    pub more: Vec<Value>,
-}
-
-impl Helpers {
-    /// All that is known of them.
-    fn all(&self) -> impl Iterator<Item = &Value> {
-        self.read.iter().chain(&self.hidden).chain(&self.more)
-    }
-}
-
-/// The skills that were looked at, by their ids.
-#[derive(Default)]
-pub(super) struct Skills {
-    pub read: BTreeMap<String, Value>,
-    /// Those the account may not read.
-    pub hidden: HashSet<String>,
-    /// There are more than Connect reads.
-    pub more: bool,
+struct Helpers {
+    read: Vec<Value>,
+    /// There are others. The account may not read them, or they are too many or too deep.
+    others: bool,
 }
 
 impl Now {
@@ -288,8 +253,7 @@ impl Now {
             under,
             until: Instant::now() + TIME,
         };
-        let path = ["v1", ASSISTANTS, "id", id];
-        let (assistant, config) = tokio::join!(now.one(c, &path, id), config);
+        let (assistant, config) = tokio::join!(now.one(c, id), config);
         (now.assistant, now.config) = (assistant?, config?);
         Ok(now)
     }
@@ -299,11 +263,10 @@ impl Now {
         self.until.saturating_duration_since(Instant::now())
     }
 
-    /// The tool that the server starts with each message, before any model and without asking.
+    /// Whether the server starts a tool with each message, before any model and without asking.
     /// Only the assistant that is written to has one, not its helpers.
-    pub(super) fn quick(&self) -> Option<&Value> {
-        let own = &self.assistant["hedging_config"];
-        Some(own).filter(|own| self.may_have("features:requestHedging") && !own.is_null())
+    fn is_quick(&self) -> bool {
+        self.may_have("features:requestHedging") && !self.assistant["hedging_config"].is_null()
     }
 
     /// Whether something is turned on that runs tools without asking. Here a doubt is a yes; what
@@ -313,12 +276,12 @@ impl Now {
         parts.any(|c| c["settings"]["enabled"] != json!(false))
     }
 
-    /// The details of the thing `id` at `path`. `id` is checked.
-    async fn one(&self, c: &Codemie, path: &[&str], id: &str) -> Result<Value, Fail> {
+    /// The details of an assistant. `id` is checked.
+    async fn one(&self, c: &Codemie, id: &str) -> Result<Value, Fail> {
         let call = Call {
             under: Some(self.under),
             timeout: self.left(),
-            ..Call::new(Method::GET, path)
+            ..Call::new(Method::GET, &["v1", ASSISTANTS, "id", id])
         };
         let mut v = c.json(call).await?;
         if !v.is_object() {
@@ -338,68 +301,29 @@ impl Now {
             .collect();
         let mut named = helpers_of(&self.assistant);
         for level in 1.. {
-            let (mut next, odd): (Vec<_>, Vec<_>) =
-                named.into_iter().partition(|h| id_of(h).is_some());
-            all.hidden.extend(odd);
+            all.others |= named.contains(&None);
             // One that was met before brings nothing new, so a circle ends.
-            next.retain(|h| id_of(h).is_some_and(|id| met.insert(id.into())));
+            let mut next: Vec<String> = named.into_iter().flatten().collect();
+            next.retain(|id| met.insert(id.clone()));
             if next.is_empty() {
                 break;
             }
             if level > LEVELS || met.len() > 1 + HELPERS {
-                all.more = next;
+                all.others = true;
                 break;
             }
-            let ids = next.iter().filter_map(id_of);
-            let read = ids.map(async |id| self.one(c, &["v1", ASSISTANTS, "id", id], id).await);
+            let read = next.iter().map(async |id| self.one(c, id).await);
             let read = join_all(read).await;
             named = Vec::new();
-            for (helper, read) in next.into_iter().zip(read) {
+            for read in read {
                 match read {
                     Ok(a) => {
                         named.extend(helpers_of(&a));
                         all.read.push(a);
                     }
-                    Err(f) if matches!(f.code, "permission" | "not_found") => {
-                        all.hidden.push(helper);
-                    }
+                    Err(f) if matches!(f.code, "permission" | "not_found") => all.others = true,
                     Err(f) => return Err(f),
                 }
-            }
-        }
-        Ok(all)
-    }
-
-    /// Reads the skills of the assistant, of its helpers and of a message (`added`), all at once.
-    /// Again one that can't be read just now is no answer.
-    async fn skills(
-        &self,
-        c: &Codemie,
-        helpers: &Helpers,
-        added: &[String],
-    ) -> Result<Skills, Fail> {
-        let theirs = helpers.all().chain([&self.assistant]).flat_map(skills_of);
-        let ids: BTreeSet<&str> = theirs
-            .filter_map(|(id, _)| api::id(id?).ok())
-            .chain(added.iter().map(String::as_str))
-            .collect();
-        let mut all = Skills {
-            more: ids.len() > MANY_SKILLS,
-            ..Skills::default()
-        };
-        let ids: Vec<&str> = ids.into_iter().take(MANY_SKILLS).collect();
-        let read = ids
-            .iter()
-            .map(async |id| self.one(c, &["v1", SKILLS, id], id).await);
-        for (id, read) in ids.iter().zip(join_all(read).await) {
-            match read {
-                Ok(skill) => {
-                    all.read.insert(id.to_string(), skill);
-                }
-                Err(f) if matches!(f.code, "permission" | "not_found") => {
-                    all.hidden.insert(id.to_string());
-                }
-                Err(f) => return Err(f),
             }
         }
         Ok(all)
@@ -409,10 +333,7 @@ impl Now {
     /// all policies.
     fn applied(&self, helpers: &Helpers, waits: bool, sent: Policy) -> Applied {
         let a = &self.assistant;
-        let known = waits
-            && helpers.hidden.is_empty()
-            && helpers.more.is_empty()
-            && helpers.read.iter().chain([a]).all(is_inside);
+        let known = waits && !helpers.others && helpers.read.iter().chain([a]).all(is_inside);
         let Some(approvals) = turned_on(&self.config, "features:tool_permissions") else {
             // Nothing ever waits.
             return Applied {
@@ -467,35 +388,21 @@ pub fn strictly(word: &Value) -> Policy {
     }
 }
 
-/// The skills an assistant names, by their ids: first those the account can see (`skills`), with
-/// their names, then the others (`skill_ids` has all of them).
-pub(super) fn skills_of(a: &Value) -> Vec<(Option<&str>, Option<String>)> {
-    let mut met = HashSet::new();
-    let shown = items(&a["skills"]).map(|s| (s["id"].as_str(), text(&s["name"])));
-    let all = items(&a["skill_ids"]).map(|id| (id.as_str(), None));
-    let mut skills: Vec<_> = shown.collect();
-    met.extend(skills.iter().map(|(id, _)| *id));
-    skills.extend(all.filter(|(id, _)| met.insert(*id)));
-    skills
-}
-
-/// The helpers `a` names: with what it shows of those the account can see, else by the id alone.
-/// Something there that can't be a helper is one nobody can see.
-fn helpers_of(a: &Value) -> Vec<Value> {
+/// The ids of the helpers `a` names. `None`: something there that can't be a helper is one nobody
+/// can see.
+fn helpers_of(a: &Value) -> Vec<Option<String>> {
     let (shown, ids) = (&a["nested_assistants"], &a["assistant_ids"]);
-    let met: HashSet<_> = items(shown).filter_map(|h| h["id"].as_str()).collect();
-    let others = items(ids).filter(|id| id.as_str().is_none_or(|id| !met.contains(id)));
-    let odd = [shown, ids]
-        .into_iter()
-        .filter(|l| !l.is_null() && !l.is_array());
-    let others = others.map(|id| json!({ "id": id }));
-    let odd = odd.map(|_| json!({}));
-    items(shown).cloned().chain(others).chain(odd).collect()
+    let named = items(ids).map(|id| id.as_str().filter(|id| api::id(id).is_ok()));
+    let odd = [shown, ids].into_iter();
+    let odd = odd.filter(|l| !l.is_null() && !l.is_array());
+    let all = items(shown).map(id_of).chain(named);
+    let all = all.chain(odd.map(|_| None));
+    all.map(|id| id.map(String::from)).collect()
 }
 
 /// Whether CodeMie itself runs it, so that its tools can wait at all. The server goes by what is
 /// filled in, whatever the type says.
-pub(super) fn is_inside(a: &Value) -> bool {
+fn is_inside(a: &Value) -> bool {
     let empty = |v: &Value| v.is_null() || v == "";
     let parts = [
         ("bedrock", "bedrock_agent_id"),
