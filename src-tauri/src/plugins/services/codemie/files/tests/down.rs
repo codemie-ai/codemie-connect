@@ -122,6 +122,28 @@ async fn a_picture_is_known_by_its_bytes() {
     assert!(picture(&long, "image/png").await.is_ok());
 }
 
+/// A photo can have another one in its file, for bright screens, or a video. Only the photo is shown,
+/// since only that was measured, and a saved file has all of it.
+#[tokio::test]
+async fn what_else_is_in_a_photo_is_saved_and_not_shown() {
+    let photo = |name: &[u8]| {
+        let begins = b"\xff\xd8\xff\xe2\0\x06";
+        let rest = b"\xff\xc0\0\x0b\x08\0\x07\0\x09\x01\x01\x11\0\xff\xda\0\x02data\xff\xd9";
+        [&begins[..], name, rest].concat()
+    };
+    let came = [photo(b"MPF\0"), photo(b"more"), b"and a video".to_vec()].concat();
+    let server = having(Answer::raw(200, came.clone())).await;
+    let env = signed_in(&server, "mira");
+    let file = json!({"file": token("image/jpeg", "tides.jpg")});
+    let shown = call(&env, "files.picture", file.clone()).await.unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(photo(b"\0\0\0\0"));
+    assert_eq!(shown["data"], format!("data:image/jpeg;base64,{data}"));
+    let to = env.dir.path().join("tides.jpg");
+    env.picker.next_save(&to);
+    call(&env, "files.save", file).await.unwrap();
+    assert_eq!(std::fs::read(to).unwrap(), came);
+}
+
 /// A small file can hold more points than a window can draw.
 #[tokio::test]
 async fn a_picture_with_too_many_points_is_not_shown() {

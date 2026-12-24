@@ -2,7 +2,9 @@
 //! picture, and whoever draws it pays for every point of it.
 //!
 //! This has to understand a head as browsers do. Where it can't be sure of that, the picture has no
-//! size, and is none.
+//! size, and is none. And only what was measured is shown (`Picture`).
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 
 /// The most an icon has on a side.
 const MOST: u32 = 4096;
@@ -11,21 +13,49 @@ const MOST: u32 = 4096;
 /// one of 29 bytes that changes nothing, so a small file could keep a window busy for minutes.
 const PASSES: usize = 32;
 
-/// Whether a picture of this type (`files::drawn`) is no larger than an icon may be.
-pub(super) fn is_fair(kind: &str, bytes: &[u8]) -> bool {
-    of(kind, bytes).is_some_and(|(wide, high)| wide <= MOST && high <= MOST)
+/// The name of the part of a JPEG that says where other pictures lie in the file: phones put one there
+/// with what a bright screen adds.
+const OTHERS: &[u8] = b"MPF\0";
+
+/// A picture to be shown. Nobody gets at its bytes in another way than as they were measured.
+pub(in super::super) struct Picture {
+    kind: &'static str,
+    bytes: Vec<u8>,
+    /// How wide and high it is, in points.
+    pub size: (u32, u32),
 }
 
-/// How wide and high a picture of this type is, in points.
-pub(in super::super) fn of(kind: &str, bytes: &[u8]) -> Option<(u32, u32)> {
-    let size = match kind {
-        "image/png" => png(bytes),
-        "image/jpeg" => jpeg(bytes),
-        "image/gif" => gif(bytes),
-        "image/webp" => webp(bytes),
-        _ => None,
-    };
-    size.filter(|(wide, high)| *wide > 0 && *high > 0)
+impl Picture {
+    /// The one in `bytes`, of this type (`files::drawn`); `None`: they don't say how large it is, or
+    /// not clearly.
+    pub fn of(kind: &'static str, mut bytes: Vec<u8>) -> Option<Picture> {
+        let size = match kind {
+            "image/png" => png(&bytes),
+            "image/jpeg" => jpeg(&mut bytes),
+            "image/gif" => gif(&bytes),
+            "image/webp" => webp(&bytes),
+            _ => None,
+        };
+        let size = size.filter(|(wide, high)| *wide > 0 && *high > 0)?;
+        // Icons are kept, and counted by their length.
+        bytes.shrink_to_fit();
+        Some(Picture { kind, bytes, size })
+    }
+
+    /// Whether it is no larger than an icon may be.
+    pub fn is_icon(&self) -> bool {
+        self.size.0.max(self.size.1) <= MOST
+    }
+
+    /// How many bytes it has.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The `src` of an `<img>`.
+    pub fn src(&self) -> String {
+        format!("data:{};base64,{}", self.kind, STANDARD.encode(&self.bytes))
+    }
 }
 
 /// The number in these bytes, the highest of them first.
@@ -49,8 +79,10 @@ fn png(b: &[u8]) -> Option<(u32, u32)> {
 /// The part that begins the picture says it. Around that one are tables, notes and whole smaller
 /// pictures, each in a part that says how long it is, and behind it the passes, whose data ends where
 /// the next part begins. Of two beginnings browsers don't all take the same, so there may be only one.
-/// What stands behind the end of the picture, a video say, is no part of it.
-fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
+/// What stands behind the end of the picture, a video say, is no part of it and is cut off. Another
+/// picture could lie there, or in a note, of any size and drawn too: nobody finds it any more when
+/// the part that says where it is has lost its name.
+fn jpeg(b: &mut Vec<u8>) -> Option<(u32, u32)> {
     let (mut size, mut passes) = (None, 0);
     let mut at = 2;
     loop {
@@ -63,11 +95,18 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
         }
         let kind = b[at];
         if kind == 0xd9 && passes > 0 {
+            b.truncate(at + 1);
             return size;
         }
         let long = down(b.get(at + 1..at + 3)?) as usize;
         match kind {
             _ if long < 2 => return None,
+            0xe2 => {
+                let inside = b.get_mut(at + 3..at + 1 + long)?;
+                if inside.starts_with(OTHERS) {
+                    inside[..OTHERS.len()].fill(0);
+                }
+            }
             0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf if size.is_none() => {
                 size = Some((down(b.get(at + 6..at + 8)?), down(b.get(at + 4..at + 6)?)));
@@ -132,16 +171,13 @@ fn webp(b: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::STANDARD;
-    use base64::Engine;
+
+    fn picture(bytes: &[u8]) -> Option<Picture> {
+        Picture::of(super::super::files::drawn(bytes)?, bytes.to_vec())
+    }
 
     fn size(bytes: &[u8]) -> Option<(u32, u32)> {
-        match super::super::files::drawn(bytes).unwrap() {
-            "image/png" => png(bytes),
-            "image/jpeg" => jpeg(bytes),
-            "image/gif" => gif(bytes),
-            _ => webp(bytes),
-        }
+        picture(bytes).map(|picture| picture.size)
     }
 
     /// Whole ones, or their beginnings, as programs make them.
@@ -189,14 +225,14 @@ mod tests {
             (u32::MAX, u32::MAX, false),
         ] {
             assert_eq!(
-                is_fair("image/png", &png(wide, high)),
+                picture(&png(wide, high)).is_some_and(|picture| picture.is_icon()),
                 fair,
                 "{wide} {high}"
             );
         }
         let mut late = png(9, 9);
         late.splice(8..8, *b"\0\0\0\0tEXt\0\0\0\0");
-        assert!(!is_fair("image/png", &late));
+        assert_eq!(size(&late), None);
 
         // The file says 1 by 1, and its first picture is another one.
         let gif = |more: &[u8], first: [u16; 4]| {
@@ -357,7 +393,7 @@ mod tests {
             ),
         ] {
             let picture = [&b"\xff\xd8"[..], &parts.concat()].concat();
-            let got = of("image/jpeg", &picture);
+            let got = size(&picture);
             if got != want {
                 wrong.push((what, got));
             }
@@ -383,11 +419,90 @@ mod tests {
                 (b"", b"\xff\xda\0\x02"),
             ] {
                 let picture = [begins, front, &again.repeat(LONG / again.len())].concat();
-                of("image/jpeg", &picture);
+                size(&picture);
             }
             let _ = done.send(());
         });
         let wait = std::time::Duration::from_secs(60);
         is_done.recv_timeout(wait).expect("it takes too long");
+    }
+
+    /// A second picture in the file is drawn too, on a bright screen, and nobody measured that one.
+    #[test]
+    fn a_jpeg_is_shown_without_what_else_is_in_its_file() {
+        let part = |kind: u8, inside: &[u8]| {
+            let long = (inside.len() as u16 + 2).to_be_bytes();
+            [&[0xff, kind][..], &long, inside].concat()
+        };
+        let small = &b"\xff\xc0\0\x0b\x08\0\x07\0\x09\x01\x01\x11\0"[..];
+        let large = &b"\xff\xc2\0\x0b\x08\x27\x10\x27\x10\x01\x01\x11\0"[..];
+        let pass = &b"\xff\xda\0\x08\x01\x01\0\0\x3f\0\x11\xff\0\x22\xff\xd0\x33"[..];
+        let end = &b"\xff\xd9"[..];
+        let map = &[b"\xff\xd8", large, pass, end].concat()[..];
+        let says = &part(0xe2, b"MPF\0MM\0*and where")[..];
+        let blank = &part(0xe2, b"\0\0\0\0MM\0*and where")[..];
+        let note = &part(0xfe, map)[..];
+        let colours = &part(0xe2, b"ICC_PROFILE\0\x01\x01MPF\0")[..];
+        let others = &[part(0xe1, b"MPF\0"), part(0xe2, b"MPF"), part(0xe2, b"")].concat()[..];
+        let video = &b"\0\0\0\x18ftypmp42\xff\xda\xff\xd9".repeat(9)[..];
+        let mut wrong = Vec::new();
+        for (what, came, shown) in [
+            ("plain", vec![small, pass, end], vec![small, pass, end]),
+            (
+                "a map behind it",
+                vec![says, small, pass, end, map],
+                vec![blank, small, pass, end],
+            ),
+            (
+                "one in a note",
+                vec![says, note, small, pass, end],
+                vec![blank, note, small, pass, end],
+            ),
+            (
+                "said between two passes",
+                vec![small, pass, says, pass, end, map],
+                vec![small, pass, blank, pass, end],
+            ),
+            (
+                "said twice",
+                vec![says, small, says, pass, end, map],
+                vec![blank, small, blank, pass, end],
+            ),
+            (
+                "a longer mark in front",
+                vec![b"\xff\xff", says, small, pass, b"\xff", end, map],
+                vec![b"\xff\xff", blank, small, pass, b"\xff", end],
+            ),
+            (
+                "its colours",
+                vec![colours, small, pass, end],
+                vec![colours, small, pass, end],
+            ),
+            (
+                "other parts",
+                vec![others, small, pass, end],
+                vec![others, small, pass, end],
+            ),
+            (
+                "a video behind it",
+                vec![small, pass, end, video],
+                vec![small, pass, end],
+            ),
+            ("cut in a pass", vec![small, pass], vec![small, pass]),
+            (
+                "cut, with a map",
+                vec![says, note, small, pass],
+                vec![blank, note, small, pass],
+            ),
+        ] {
+            let whole = |parts: &[&[u8]]| [b"\xff\xd8", &parts.concat()[..]].concat();
+            let picture = picture(&whole(&came)).unwrap();
+            assert_eq!(picture.size, (9, 7), "{what}");
+            assert!(picture.bytes.capacity() < 2 * picture.len(), "{what}");
+            if picture.bytes != whole(&shown) {
+                wrong.push(what);
+            }
+        }
+        assert_eq!(wrong, [""; 0]);
     }
 }

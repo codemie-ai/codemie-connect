@@ -6,7 +6,7 @@
 //! as downloaded. The name a file is offered with is somebody else's (`disk::clean_name`), and so is
 //! what the server says a picture is: its first bytes decide.
 use super::disk::{self, clean_name};
-use super::icons::size;
+use super::icons::size::Picture;
 use super::*;
 use crate::storage::flush_file;
 use base64::engine::general_purpose::STANDARD;
@@ -523,8 +523,9 @@ async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     let none = "This isn't a picture that Connect can show";
     let kind = drawn(&bytes).ok_or_else(|| Fail::new("bad", none))?;
     let unsure = "Connect can't show this picture. Save it instead";
-    match is_fair(kind, &bytes).ok_or_else(|| Fail::new("bad", unsure))? {
-        true => shown(kind, bytes).await,
+    let picture = Picture::of(kind, bytes).ok_or_else(|| Fail::new("bad", unsure))?;
+    match is_fair(&picture) {
+        true => shown(picture).await,
         false => Err(Fail::new(
             "limit",
             "This picture is too large to show here. Save it instead",
@@ -532,12 +533,10 @@ async fn picture(c: &Codemie, file: &str) -> Result<Value, Fail> {
     }
 }
 
-/// Whether a picture of this type has no more points than Connect shows; `None`: it doesn't say, or
-/// not clearly (`size`).
-fn is_fair(kind: &str, bytes: &[u8]) -> Option<bool> {
-    let (wide, high) = size::of(kind, bytes)?;
-    let all = u64::from(wide) * u64::from(high);
-    Some(wide.max(high) <= MOST_SIDE && all <= MOST_POINTS)
+/// Whether a picture has no more points than Connect shows.
+fn is_fair(picture: &Picture) -> bool {
+    let (wide, high) = picture.size;
+    wide.max(high) <= MOST_SIDE && u64::from(wide) * u64::from(high) <= MOST_POINTS
 }
 
 /// `files.diagram`: the server draws it. The code goes nowhere else, and to no other account.
@@ -562,9 +561,10 @@ async fn diagram(c: &Codemie, code: &str) -> Result<Value, Fail> {
         _ => f,
     })?;
     let kind = drawn(&bytes).filter(|kind| *kind == "image/png");
-    let kind = kind.ok_or_else(no_diagram)?;
-    match is_fair(kind, &bytes).ok_or_else(no_diagram)? {
-        true => shown(kind, bytes).await,
+    let picture = kind.and_then(|kind| Picture::of(kind, bytes));
+    let picture = picture.ok_or_else(no_diagram)?;
+    match is_fair(&picture) {
+        true => shown(picture).await,
         false => Err(Fail::new("limit", "This diagram is too large to show")),
     }
 }
@@ -591,9 +591,8 @@ async fn whole(c: &Codemie, call: Call<'_>) -> Result<Vec<u8>, Fail> {
     bytes.unwrap_or_else(|_| Err(Fail::of("slow")))
 }
 
-async fn shown(kind: &str, bytes: Vec<u8>) -> Result<Value, Fail> {
-    let data = api::aside(move || STANDARD.encode(bytes)).await?;
-    Ok(json!({ "data": format!("data:{kind};base64,{data}") }))
+async fn shown(picture: Picture) -> Result<Value, Fail> {
+    Ok(json!({ "data": api::aside(move || picture.src()).await? }))
 }
 
 /// The type of a picture that can hold nothing but a picture, by its first bytes.

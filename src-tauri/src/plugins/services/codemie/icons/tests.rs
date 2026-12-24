@@ -3,6 +3,8 @@ use super::super::request;
 use super::super::testing::{account, all, call, refused, signed_in, Answer, Seen, Server, MARK};
 use super::*;
 use crate::plugins::services::testing::Env;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use tokio::sync::Notify;
 
 /// 96 by 96, as far as its head says.
@@ -242,8 +244,17 @@ async fn only_a_picture_of_a_fair_size_is_one() {
     wide[16..20].copy_from_slice(&[0, 0, 0x10, 1]);
     let gif = b"GIF89a`\0`\0\0\0\0,\0\0\0\0`\0`\0\0rest";
     let jpeg = b"\xff\xd8\xff\xc0\0\x0b\x08\0`\0`\x01\x01\x11\0\xff\xda\0\x02rest";
+    // With another picture behind it, which is no part of the icon.
+    let (first, whole) = (
+        [&jpeg[..], b"\xff\xe2\0\x06MPF\0\xff\xd9"].concat(),
+        [&jpeg[..], b"\xff\xe2\0\x06\0\0\0\0\xff\xd9"].concat(),
+    );
     let answers = [
         (Answer::raw(200, jpeg), Some(("image/jpeg", jpeg.to_vec()))),
+        (
+            Answer::raw(200, [&first[..], jpeg].concat()),
+            Some(("image/jpeg", whole)),
+        ),
         (Answer::raw(200, gif), Some(("image/gif", gif.to_vec()))),
         (
             Answer::raw(200, fits.clone()).unsized_body(),
@@ -527,12 +538,13 @@ fn what_is_kept_has_an_end() {
     let has = |n: usize| icons.places.contains_key(&format!("a-{n}"));
     assert!(has(0) && !has(1) && !has(2) && has(4) && has(KNOWN + 1));
 
-    let came = |size: usize| Came {
-        picture: Some(Arc::new(Picture {
-            kind: "image/png",
-            bytes: vec![0; size],
-        })),
-        at: Instant::now(),
+    let came = |size: usize| {
+        let mut bytes = PNG.to_vec();
+        bytes.resize(size, 0);
+        Came {
+            picture: Picture::of("image/png", bytes).map(Arc::new),
+            at: Instant::now(),
+        }
     };
     for n in 0..4 {
         let _ = icons.cell(&place(n)).set(came(KEPT / 4));

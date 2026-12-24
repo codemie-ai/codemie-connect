@@ -14,8 +14,7 @@
 //!
 //! No failure is told: the plugin draws letters instead.
 use super::*;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
+use size::Picture;
 use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::sync::OnceCell;
@@ -78,11 +77,6 @@ impl Place {
             None => outside::allowed(outside::read(said)?, own).map(Place::Outside),
         }
     }
-}
-
-struct Picture {
-    kind: &'static str,
-    bytes: Vec<u8>,
 }
 
 /// What came when an icon was asked for, and when that was.
@@ -156,7 +150,7 @@ impl Icons {
     fn trim(&mut self) {
         let size = |cell: &Cell| {
             let picture = cell.get().and_then(|came| came.picture.as_ref());
-            picture.map_or(0, |picture| picture.bytes.len())
+            picture.map_or(0, |picture| picture.len())
         };
         let all: usize = self.kept.iter().map(|one| size(&one.cell)).sum();
         let mut over = all.saturating_sub(KEPT);
@@ -240,11 +234,7 @@ pub(super) async fn get(c: &Codemie, ask: Ask) -> Result<Value, Fail> {
     let Some(picture) = picture else {
         return Ok(Value::Null);
     };
-    let data = api::aside(move || {
-        let data = STANDARD.encode(&picture.bytes);
-        format!("data:{};base64,{data}", picture.kind)
-    });
-    Ok(json!({ "data": data.await? }))
+    Ok(json!({ "data": api::aside(move || picture.src()).await? }))
 }
 
 /// Asks for a picture, when it has a turn. Of a failure the log has the code only: an address can
@@ -269,9 +259,9 @@ async fn fetched(c: &Codemie, under: u64, own: &str, place: &Place) -> Option<Pi
     let picture = bytes
         .unwrap_or_else(|_| Err(Fail::of("slow")))
         .and_then(|bytes| {
-            let kind = files::drawn(&bytes).filter(|kind| size::is_fair(kind, &bytes));
-            let kind = kind.ok_or_else(|| Fail::of("bad"))?;
-            Ok(Picture { kind, bytes })
+            let picture = files::drawn(&bytes).and_then(|kind| Picture::of(kind, bytes));
+            let picture = picture.filter(Picture::is_icon);
+            picture.ok_or_else(|| Fail::of("bad"))
         });
     picture
         .inspect_err(|f| log::info!("[codemie] an assistant's icon didn't come: {}", f.code))
