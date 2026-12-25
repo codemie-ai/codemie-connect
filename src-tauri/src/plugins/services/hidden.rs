@@ -99,7 +99,7 @@ pub fn skill_md_problem(md: &str) -> Option<String> {
     if md.replace("\r\n", "").contains('\r') {
         return Some("a skill's lines end with a line feed, never a carriage return alone".into());
     }
-    if fence_runs_command(md) {
+    if running_fence(md).is_some() {
         return Some(format!(
             "{runs}: a code block opened with “!” runs one when the skill loads"
         ));
@@ -171,8 +171,8 @@ pub fn skill_md_problem(md: &str) -> Option<String> {
     Some("a skill's frontmatter has no closing “---”".into())
 }
 
-/// A run of three or more backticks or tildes followed (past spaces and tabs) by `!`.
-fn fence_runs_command(md: &str) -> bool {
+/// Where a run of three or more backticks or tildes is followed (past spaces and tabs) by `!`.
+pub fn running_fence(md: &str) -> Option<usize> {
     let b = md.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -187,12 +187,12 @@ fn fence_runs_command(md: &str) -> bool {
                 j += 1;
             }
             if j < b.len() && b[j] == b'!' {
-                return true;
+                return Some(i);
             }
         }
         i += run.max(1);
     }
-    false
+    None
 }
 
 #[cfg(test)]

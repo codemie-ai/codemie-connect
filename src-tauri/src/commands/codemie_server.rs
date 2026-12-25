@@ -24,7 +24,7 @@ pub struct OrgDefaults {
     pub organization_name: Option<String>,
 }
 
-fn is_loopback(host: &str) -> bool {
+pub(crate) fn is_loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
@@ -58,7 +58,7 @@ pub fn classify(status: u16, has_location: bool) -> &'static str {
 
 /// The origin of `input` when it is an address Connect may sign in to:
 /// `https`, or `http` on this machine only, with nothing after the host.
-fn valid_origin(input: &str) -> Option<String> {
+pub(crate) fn valid_origin(input: &str) -> Option<String> {
     let u = url::Url::parse(input.trim()).ok()?;
     let host = u.host_str()?.to_string();
     let secure = u.scheme() == "https" || (u.scheme() == "http" && is_loopback(&host));

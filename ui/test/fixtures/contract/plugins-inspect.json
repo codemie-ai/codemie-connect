@@ -9,6 +9,7 @@
   "installed": null,
   "market": "acme",
   "name": "Stand-up digest",
+  "own": false,
   "reason": null,
   "sheet": [
     {

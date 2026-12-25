@@ -30,6 +30,10 @@
 //! | `frame_skill_check` | `{id, name, md}` | `{name, description, path, replaces}`: what its page's `ctx.claude.installSkill` would add, for Connect's confirmation |
 //! | `frame_skill_install` | `{id, name, md}` | `{installed, path}`: after the user said yes in Connect's window |
 //! | `frame_skill_remove` | `{id, name}` | `{removed: true}`: its page's `ctx.claude.removeSkill`, after the user said yes |
+//! | `frame_codemie` | `{id, op, args, onScreen}` | `{value}`: its page's `ctx.codemie.call`; or `{confirm: {token, kind, facts}}`: the dialog to show first (`services::codemie`) |
+//! | `frame_codemie_answer` | `{id, token, choice}` | the same, after the user's choice in that dialog (`choice` null: cancelled) |
+//! | `frame_codemie_peek` | `{id, token, ask}` | the same: more for the open dialog to show, or the dialog that follows it |
+//! | `frame_codemie_start` | `{}` | `null`: Connect's window was loaded (again), so a CodeMie dialog it showed before is closed |
 //! | `address_answer` | `{ask, url}` | `{answered}`: what the user typed in Connect's box for a plugin's `http.askAddress` (`url` null: cancelled) |
 //! | `host_phrases` | `{id}` | `{phrases}`: the plugin's own phrases naming Echo (`renameTable`) |
 //! | `ask_widgets` | `{items}` | `[WidgetAnswer]`: parameterized widget evaluation for plugin dashboards |
@@ -44,7 +48,8 @@
 //! `plugin_call(id, command, args)` runs a loaded plugin's command.
 //!
 //! Requests are counted while they run, so a data-folder move waits for them (`Core::quiesce`);
-//! one that arrives during a move is refused with the move's own message.
+//! one that arrives during a move is refused with the move's own message. The CodeMie requests touch
+//! nothing in the data folder and may wait for the user, so a move doesn't wait for them.
 use super::caller::require_main_frame;
 use super::capabilities::SheetLine;
 use super::extras::{self, Extras};
@@ -53,7 +58,8 @@ use super::host::{ErrorCode, HostError};
 use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
-use super::registry::{Market, PluginPaths, Registry, Source};
+use super::registry::{is_own, Market, PluginPaths, Registry, Source};
+use super::services::codemie;
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
 use crate::workspace::WorkspaceState;
@@ -104,6 +110,11 @@ pub async fn plugins_request(
         let a: AnswerArg = arg(data.unwrap_or(Value::Null))?;
         let answered = super::manager::answer_address(a.ask, a.url);
         return Ok(json!({"answered": answered}));
+    }
+    if let Some(step) = op.strip_prefix("frame_codemie") {
+        drop(running);
+        let manager = manager_of(&window)?;
+        return codemie_request(&manager, step, data.unwrap_or(Value::Null)).await;
     }
     if let Some(action) = op.strip_prefix("frame_") {
         let services = manager_of(&window)?.services().clone();
@@ -368,6 +379,62 @@ struct RemoveArg {
 struct LinkArg {
     id: String,
     url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodemieArg {
+    id: String,
+    op: String,
+    #[serde(default)]
+    args: Value,
+    on_screen: bool,
+}
+#[derive(Deserialize)]
+struct CodemieAnswerArg {
+    id: String,
+    token: String,
+    #[serde(default)]
+    choice: Value,
+}
+#[derive(Deserialize)]
+struct CodemiePeekArg {
+    id: String,
+    token: String,
+    #[serde(default)]
+    ask: Value,
+}
+
+/// `frame_codemie<step>`: a page's CodeMie call, the user's choice in its dialog, more for that
+/// dialog, or a window that starts. `id` is the frame's, from Connect's window, never the plugin's
+/// own word.
+async fn codemie_request(manager: &PluginManager, step: &str, data: Value) -> Result<Value> {
+    let services = manager.services();
+    let reply = match step {
+        "" => {
+            let a: CodemieArg = arg(data)?;
+            manager.codemie(&a.id, &a.op, a.args, a.on_screen).await
+        }
+        "_start" => {
+            services.codemie.window_started();
+            return Ok(Value::Null);
+        }
+        "_answer" => {
+            let a: CodemieAnswerArg = arg(data)?;
+            codemie::answer(services, &a.id, &a.token, a.choice).await
+        }
+        "_peek" => {
+            let a: CodemiePeekArg = arg(data)?;
+            codemie::peek(services, &a.id, &a.token, a.ask).await
+        }
+        _ => {
+            return Err(WorkspaceError::new(
+                "validation",
+                "Unknown CodeMie request.",
+            ))
+        }
+    };
+    Ok(reply?.json())
 }
 
 /// The longest address a plugin's link may have.
@@ -734,6 +801,8 @@ struct OfferView {
     summary: Option<String>,
     categories: Vec<String>,
     featured: bool,
+    /// It is CodeMie's own (`registry::is_own`).
+    own: bool,
     installable: bool,
     /// Why it can't be installed, as the sentence to show.
     reason: Option<String>,
@@ -758,6 +827,7 @@ fn offer_view(reg: &Registry, market: &Market, o: &Offer) -> OfferView {
         summary: o.manifest.as_ref().map(|m| m.summary.clone()),
         categories: o.categories.clone(),
         featured: o.featured,
+        own: is_own(&market.name, &market.source.text()),
         installable: o.refusal.is_none(),
         reason: o.refusal.as_ref().map(|e| e.message.clone()),
         installed: installed.map(|p| p.version.clone()),
@@ -822,6 +892,8 @@ struct InstalledView {
     summary: String,
     market: String,
     source: String,
+    /// It is CodeMie's own, by where it was installed from.
+    own: bool,
     commit: Option<String>,
     hash: String,
     enabled: bool,
@@ -879,6 +951,7 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
             .unwrap_or_default(),
         market: p.market.clone(),
         source: p.source.clone(),
+        own: is_own(&p.market, &p.source),
         commit: p.commit.clone(),
         hash: p.hash.clone(),
         enabled: p.enabled,
@@ -928,6 +1001,58 @@ mod tests {
     use crate::plugins::testkit::{self, manifest, FakeGit};
 
     const PINNED_TIME: &str = "2026-11-17T09:30:00Z";
+
+    #[tokio::test]
+    async fn a_codemie_request_answers_a_value_or_a_dialog() {
+        use crate::plugins::manager::tests::Setup;
+        let runner = Arc::new(crate::ai::fake::FakeRunner::new(vec![]));
+        let setup = Setup::new(runner, vec![]);
+        let uses = json!({"uses": {"codemie": {"chat": true}}});
+        setup.install("harbor", "1.0.0", uses, "export function apply() {}", true);
+        setup.manager.reload().await;
+        let s = &setup.manager;
+        let ask = |op: &str, on_screen: bool| json!({"id": "harbor", "op": op, "args": {}, "onScreen": on_screen});
+        let got = codemie_request(s, "", ask("account.get", false))
+            .await
+            .unwrap();
+        assert_eq!(got["value"]["state"], "out");
+        let e = codemie_request(s, "", ask("account.signIn", false))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "permission");
+        let got = codemie_request(s, "", ask("account.signIn", true))
+            .await
+            .unwrap();
+        assert_eq!(got["confirm"]["kind"], "sign_in");
+        assert!(got.get("value").is_none());
+        let token = got["confirm"]["token"].as_str().unwrap();
+        let look =
+            json!({"id": "harbor", "token": token, "ask": {"address": "codemie.example.com"}});
+        let got = codemie_request(s, "_peek", look).await.unwrap();
+        assert_eq!(
+            got,
+            json!({"value": {"address": "https://codemie.example.com"}})
+        );
+        let no = json!({"id": "harbor", "token": token, "choice": null});
+        let e = codemie_request(s, "_answer", no).await.unwrap_err();
+        assert_eq!(e.code, "cancelled");
+        // Whether the page is on screen is never left out silently.
+        let e = codemie_request(s, "", json!({"id": "harbor", "op": "account.get"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "invalid");
+        // The window was loaded again: the dialog it showed doesn't block the next one.
+        for _ in 0..2 {
+            let started = codemie_request(s, "_start", json!({})).await.unwrap();
+            assert_eq!(started, Value::Null);
+            let got = codemie_request(s, "", ask("account.signIn", true))
+                .await
+                .unwrap();
+            assert_eq!(got["confirm"]["kind"], "sign_in");
+        }
+        let e = codemie_request(s, "_else", json!({})).await.unwrap_err();
+        assert_eq!(e.code, "validation");
+    }
 
     #[test]
     fn open_link_opens_only_https_and_obsidian_addresses() {
@@ -1204,6 +1329,72 @@ mod tests {
         ] {
             testkit::contract_fixture(name, &pin(value));
         }
+    }
+
+    /// Neither its id, its name nor its marketplace's name says so: only the place it came from.
+    #[test]
+    fn a_package_is_codemies_own_by_where_it_came_from() {
+        let env = testkit::env();
+        let upstream = env.dir.path().join("upstream");
+        let folder = upstream.join("plugins/codemie");
+        testkit::write_plugin(&folder, manifest("codemie", "1.0.0"));
+        testkit::write_catalog(&upstream, "codemie", &[("codemie", "./plugins/codemie")]);
+        let git = FakeGit::new(&upstream, "9f3c2a17e5b04d6c8a1f2e3d4c5b6a7980123456");
+        let run = |op: &str, data: Value| dispatch(&env.paths, &git, op, data).unwrap();
+        // What the catalog, the look at one and the list say of it, once it is installed.
+        let own = |market: &str| {
+            let catalog = run("catalog", json!({ "market": market }));
+            let one = run("inspect", json!({"market": market, "id": "codemie"}));
+            let keys = one["sheet"].as_array().unwrap().iter();
+            let keys: Vec<_> = keys.map(|line| line["key"].clone()).collect();
+            let agreed = json!({"market": market, "id": "codemie", "agreed": keys, "sheetHash": one["sheetHash"]});
+            let installed = run("install", agreed);
+            assert_eq!(installed["status"], "installed");
+            let list = run("installed", Value::Null);
+            [&catalog["plugins"][0], &one, &list[0]].map(|v| v["own"].clone())
+        };
+        let gone = || run("remove", json!({"id": "codemie", "deleteData": true}));
+
+        for source in [
+            // Anybody can put something at a ref of the same repository, with a pull request.
+            "codemie-ai/codemie-connect-plugins@refs/pull/7/head",
+            "acme-corp/codemie-connect-plugins",
+            upstream.to_str().unwrap(),
+        ] {
+            let market = run("market_add", json!({ "source": source }));
+            let name = market["name"].as_str().unwrap();
+            assert_eq!(own(name), [false, false, false], "{source}");
+            gone();
+        }
+        run("market_refresh", json!({"market": "codemie"}));
+        assert_eq!(own("codemie"), [true, true, true]);
+
+        // The marketplace under that name was another one, now or when it was installed.
+        let elsewhere = market::parse_source("acme-corp/codemie-connect-plugins").unwrap();
+        let noted = Registry::load(&env.paths).unwrap();
+        let mut other = noted.clone();
+        other.installed.get_mut("codemie").unwrap().source = elsewhere.text();
+        let save = |reg: &Registry| {
+            std::fs::write(env.paths.registry(), serde_json::to_vec(reg).unwrap()).unwrap();
+        };
+        save(&other);
+        assert_eq!(run("installed", Value::Null)[0]["own"], false);
+        let mut other = noted;
+        let market = other.markets.iter_mut().find(|m| m.name == "codemie");
+        market.unwrap().source = elsewhere;
+        save(&other);
+        run("market_refresh", json!({"market": "codemie"}));
+        gone();
+        assert_eq!(own("codemie"), [false, false, false]);
+
+        // Where one came from that was taken back after a reset, nobody knows.
+        gone();
+        std::fs::remove_file(env.paths.registry()).unwrap();
+        run("market_refresh", json!({"market": "codemie"}));
+        assert_eq!(own("codemie"), [true, true, true]);
+        std::fs::write(env.paths.registry(), "{").unwrap();
+        run("registry_reset", Value::Null);
+        assert_eq!(run("installed", Value::Null)[0]["own"], false);
     }
 
     #[test]

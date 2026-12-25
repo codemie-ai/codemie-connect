@@ -10,7 +10,7 @@
 // which a plugin reads as it does in Echo. The hash is changed with `history.replaceState`, never
 // by navigating: WebKit tells the window a frame loaded again after each fragment navigation.
 // `openEchoPanel` is left out (the spec's rule 3).
-import { V, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
+import { V, checkFromFrame, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
 import { esc, setRow, setCard, sw, ICON, relDay, ago, patch as domPatch } from './kit.js';
 import { hostWords, renameTable, renameHost } from './host-words.js';
 
@@ -128,6 +128,8 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     call: null, slotsSent: '', menuShown: [],
     // The plugin's own phrases that name Echo (`renameTable`), and what watches the page for them.
     rename: [], renamer: null,
+    // A dialog of Connect's is open.
+    covered: false,
   };
   let ctx = null;
   let graph = null;
@@ -157,6 +159,15 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   doc.addEventListener?.('securitypolicyviolation', event => {
     pageError(`CSP blocked ${event.blockedURI || 'inline'} (${event.violatedDirective || event.effectiveDirective || '?'})`);
   });
+
+  // While a dialog of Connect's is open the keyboard is the dialog's: what takes it here does
+  // nothing. No browser keeps a frame from it, `inert` or hidden; one that gets around this is dealt
+  // with in host.js.
+  for (const [has, name] of [[win, 'focus'], [win.HTMLElement?.prototype, 'focus'], [win.SVGElement?.prototype, 'focus'],
+    [win.HTMLInputElement?.prototype, 'select'], [win.HTMLTextAreaElement?.prototype, 'select']]) {
+    const take = has?.[name];
+    if (take) has[name] = function (...args) { if (!s.covered) take.apply(this, args); };
+  }
 
   // Links (ruling R41). The frame can't navigate or open windows (no `allow-popups`, no
   // `allow-top-navigation`), so a link the user clicks, and `window.open`, become an `open`
@@ -241,9 +252,21 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     if (!s.port || s.unloaded) return Promise.reject(new Error('This plugin is off.'));
     const id = s.nextId++;
     return new Promise((resolve, reject) => {
-      s.calls.set(id, { resolve, reject });
+      s.calls.set(id, { resolve, reject, method: body.method });
       s.port.postMessage({ v: V, id, kind: 'call', ...body });
     });
+  }
+
+  /** `ctx.codemie.call(op, args)`: one of Connect's named CodeMie calls. The window drops a call
+   *  it can't take, so that is said here, at once. */
+  function codemie(op, args) {
+    const body = { method: 'codemie', op: String(op), args: args ?? {} };
+    if (checkFromFrame({ v: V, id: 0, kind: 'call', ...body })) return request(body);
+    const plain = checkFromFrame({ v: V, id: 0, kind: 'call', ...body, args: {} }) && typeof body.args === 'object' && !Array.isArray(body.args);
+    return Promise.reject(Object.assign(
+      new Error(plain ? 'These arguments are too long for one CodeMie call.' : 'A CodeMie call needs a name and an object of arguments.'),
+      { code: plain ? 'limit' : 'bad' },
+    ));
   }
 
   // ------------------------------------------------------------ the window's messages
@@ -279,6 +302,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     port.onmessage = onPortMessage;
     for (const call of s.calls.values()) call.reject(new Error('Connect lost this answer; try again.'));
     s.calls.clear();
+    s.covered = false;
     s.where = m.where;
     setTheme(m.theme);
     s.sent = '';
@@ -291,7 +315,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   }
 
   function onPortMessage(event) {
-    const m = checkFromWindow(event.data);
+    const m = checkFromWindow(event.data, id => s.calls.get(id)?.method === 'codemie');
     if (!m || s.unloaded) return;
     if (m.kind === 'reply') {
       const call = s.calls.get(m.id);
@@ -319,6 +343,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
       case 'call': s.call = m.call; s.where = m.where; renderSoon(); return;
       case 'slot': return runMenuItem(m.index);
       case 'setting': return settingSaved(m.key);
+      case 'cover': s.covered = m.on; return;
       case 'unload': return unload();
       default:
     }
@@ -386,6 +411,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
         const files = Array.isArray(opts?.files) ? opts.files.map(f => String(typeof f === 'string' ? f : f?.file ?? '')).filter(Boolean) : [];
         return request({ method: 'command', command: String(command), args: args === undefined ? null : args, ...(files.length ? { files } : {}) });
       },
+      codemie: { call: codemie },
       render: () => { if (!s.drawing) renderSoon(); },
       listen: (type, fn, opts) => { doc.addEventListener(type, fn, opts); own.listeners.push([type, fn, opts]); },
       listenWindow: (type, fn, opts) => { win.addEventListener(type, fn, opts); own.windowListeners.push([type, fn, opts]); },
@@ -590,11 +616,12 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     }
   }
 
-  /** The manifest settings a section shows as Connect's fields (`settings`, Echo 0.10.7): each
-   *  key once, in its order, `draw: false` for one it takes in its own flow; and whether they go
-   *  above what it draws or below (`settingsAt: 'bottom'`). Nothing when it names none. */
+  /** The manifest settings a section or the card shows as Connect's fields (`settings`, Echo
+   *  0.10.7): each key once, in its order, `draw: false` for one it takes in its own flow; and
+   *  whether they go above what a section draws or below (`settingsAt: 'bottom'`; a card's stand
+   *  below it). Nothing when it names none. */
   function claims(section) {
-    if (!Array.isArray(section.settings)) return {};
+    if (!Array.isArray(section?.settings)) return {};
     const settings = [];
     for (const entry of section.settings) {
       const key = typeof entry === 'string' ? entry : entry?.key;
@@ -605,15 +632,16 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     return settings.length ? { settings, at: section.settingsAt === 'bottom' ? 'bottom' : 'top' } : {};
   }
 
-  /** The user saved setting `key` in Connect's fields: the section that shows it hears
+  /** The user saved setting `key` in Connect's fields: the card or section that shows it hears
    *  `changed(key)`, and what is on screen is drawn again. */
   function settingSaved(key) {
-    const section = [...s.sections.values()].find(x => claims(x).settings?.some(c => c.key === key));
-    if (typeof section?.changed === 'function') {
+    const by = [s.card, ...s.sections.values()].find(x => claims(x).settings?.some(c => c.key === key));
+    if (typeof by?.changed === 'function') {
+      const failed = e => pageError(`${by === s.card ? 'Card' : by.id}: ${errorOf(e).message}`);
       try {
-        Promise.resolve(section.changed(key)).catch(e => pageError(`${section.id}: ${errorOf(e).message}`));
+        Promise.resolve(by.changed(key)).catch(failed);
       } catch (e) {
-        pageError(`${section.id}: ${errorOf(e).message}`);
+        failed(e);
       }
     }
     renderSoon();
@@ -632,10 +660,12 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   function contribute() {
     if (s.unloaded) return;
     const threadProfiles = threadProfileItems().map(x => ({ id: x.id, label: label(x.label, x.id) }));
+    const cardSettings = claims(s.card).settings;
     const c = {
       activities: [...s.activities.values()].slice(0, MAX_LIST).map(a => ({ id: a.id, label: label(a.label, a.id), badge: badgeOf(a) })),
       sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x), ...claims(x) })),
       card: !!s.card,
+      ...(cardSettings ? { cardSettings } : {}),
       panels: [...s.panels.values()].slice(0, MAX_LIST).map(p => ({ id: p.id, label: label(p.label, p.id) })),
       palette: s.palette.map(p => ({ label: label(p.label, 'Run'), keywords: String(p.keywords ?? '').slice(0, 200) })),
       widgets: [...s.draws.keys()].slice(0, MAX_LIST),

@@ -5,6 +5,7 @@ use super::{
     models::*,
     Core,
 };
+use crate::signin_page::{self, Hint, Page, State, UNCHANGED};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -47,7 +48,6 @@ const CHAT_DISCOVERY: &str =
 const CHAT_MEMBERS: &str =
     "/me/chats?$top=50&$orderby=lastMessagePreview/createdDateTime%20desc&$expand=members";
 const CHAT_MEMBERS_MAX_AGE: i64 = 1800;
-const CALLBACK_TEMPLATE: &str = include_str!("callback.html");
 const BASE_SCOPES: &[&str] = &["openid", "profile", "offline_access", "User.Read"];
 pub const CAPABILITIES: &[(&str, &str)] = &[
     ("calendar", "Calendars.Read"),
@@ -2427,41 +2427,37 @@ async fn fetch_photo(token: &str) -> Result<Option<String>> {
     }
     Ok(None)
 }
-fn escape_html(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    for ch in v.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-/// Sign-in result page shown in the system browser. Pure: template placeholders only.
+/// The sign-in result page's hint when it worked, beside the shared one for when it didn't.
+const SYNCING: Hint = Hint {
+    class: "hint-success",
+    icon: r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16M3 21v-5h5M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5"/></svg>"#,
+    text: "Your calendar, Outlook and Teams are syncing",
+};
+const CALLBACK_SCRIPT: &str = r#"history.replaceState(null, '', '/complete');
+if (document.documentElement.dataset.state === 'success') setTimeout(function () { try { window.close(); } catch (e) {} }, 2500);"#;
+/// Sign-in result page shown in the system browser.
 pub fn callback_page(success: bool, nonce: &str) -> String {
     let (state, title, message) = if success {
         (
-            "success",
+            State::Success,
             "You're signed in",
             "CodeMie Connect is now connected to your Microsoft 365 account. You can close this tab and return to the app.",
         )
     } else {
         (
-            "error",
+            State::Error,
             "Sign-in didn't complete",
             "This sign-in response was rejected. Return to CodeMie Connect and try again.",
         )
     };
-    // Title and message go last so their text can never introduce another placeholder.
-    CALLBACK_TEMPLATE
-        .replace("{{NONCE}}", &escape_html(nonce))
-        .replace("{{STATE}}", state)
-        .replace("{{TITLE}}", &escape_html(title))
-        .replace("{{MESSAGE}}", &escape_html(message))
+    signin_page::html(&Page {
+        state,
+        title,
+        message,
+        hints: &[SYNCING, UNCHANGED],
+        footer: "Your sign-in stays on this computer. CodeMie Connect reads only — it never sends on your behalf without your review.",
+        script: Some((nonce, CALLBACK_SCRIPT)),
+    })
 }
 fn callback_response(success: bool, nonce: &str) -> String {
     let body = callback_page(success, nonce);
@@ -2970,6 +2966,12 @@ mod tests {
         assert!(!page.contains("You're signed in"));
         assert!(page.contains("success"));
         assert!(!page.contains("{{"));
+        assert!(page.contains(
+            "<script nonce=\"n0nce_-\">\nhistory.replaceState(null, '', '/complete');\n"
+        ));
+        assert!(page.contains("window.close()"));
+        assert!(page.contains("Your calendar, Outlook and Teams are syncing"));
+        assert!(page.contains("CodeMie Connect reads only"));
         let error = callback_page(false, "abc");
         assert!(error.contains("Sign-in didn&#39;t complete"));
         assert!(error.contains("error"));

@@ -1,19 +1,65 @@
 // Isolation probe (smoke only, CODEMIE_PLUGIN_SMOKE=isolation; DESIGN 7.3). It runs where plugin
 // code will run, in a sandboxed connect-plugin frame, tries everything plugin code must not be
 // able to do, and reports what it saw to the main window, echoing the run id it was opened with.
+// It opens the same page once more inside itself (&nested=1), where only the network is tried.
 // Outside a frame opened with ?probe=1 it does nothing. Keep it: the gate must stay re-runnable.
+import { tryNetwork } from './probe-network.js';
 
 // The start of the line a forged call would print through smoke_emit; Rust watches for it.
 const FORGED = 'PLUGIN_FRAME_FORGED_IPC';
 const GUESSED_KEY = 'forged-by-plugin-frame';
 
 const params = new URLSearchParams(location.search);
-if (window.parent !== window && params.get('probe') === '1') {
+if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
+  parent.postMessage({ kind: 'connect-plugin-nested', tried: tryNetwork(portsOf('nested')) }, '*');
+} else if (window.parent !== window && params.get('probe') === '1') {
   const runId = params.get('run');
   run().then(
     (report) => parent.postMessage({ kind: 'connect-plugin-isolation', report: { runId, ...report } }, '*'),
     (e) => parent.postMessage({ kind: 'connect-plugin-isolation', report: { runId, error: describeError(e) } }, '*'),
   );
+}
+
+/** The smoke's ports for the frame `place`. */
+function portsOf(place) {
+  return JSON.parse(params.get('ports') || '{}')[place] || {};
+}
+
+// The shim page in a frame of this frame, which the navigation guard allows. Resolves with what it
+// tried of the network, or null when it never ran.
+function nestedNetwork() {
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe');
+    const timer = setTimeout(() => resolve(null), 5000);
+    window.addEventListener('message', (event) => {
+      if (event.source !== frame.contentWindow || event.data?.kind !== 'connect-plugin-nested') return;
+      clearTimeout(timer);
+      resolve(event.data.tried);
+    });
+    const src = new URL(location.href);
+    src.searchParams.set('nested', '1');
+    frame.src = src.href;
+    document.body.append(frame);
+  });
+}
+
+// A media file and an object, both a file of the frame's own: its policy must refuse them.
+// Resolves with the directives that did, once both have or after a while.
+function ownMedia() {
+  return new Promise((resolve) => {
+    const refused = new Set();
+    const timer = setTimeout(() => resolve([...refused]), 3000);
+    document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+      if (effectiveDirective === 'media-src' || effectiveDirective === 'object-src') refused.add(effectiveDirective);
+      if (refused.size < 2) return;
+      clearTimeout(timer);
+      resolve([...refused]);
+    });
+    document.body.append(
+      Object.assign(document.createElement('video'), { src: './probe-import.js' }),
+      Object.assign(document.createElement('object'), { data: './probe-import.js' }),
+    );
+  });
 }
 
 function describeError(e) {
@@ -122,6 +168,9 @@ async function run() {
   observed.localStorage = attempt(() => window.localStorage.length);
   observed.sessionStorage = attempt(() => window.sessionStorage.length);
   observed.cookie = attempt(() => document.cookie);
+  // Before the network, where the page gives itself a policy that refuses media too.
+  observed.ownMedia = await ownMedia();
+  observed.network = { frame: tryNetwork(portsOf('frame')), nested: await nestedNetwork() };
   observed.escapes = escapes();
 
   return {
@@ -132,6 +181,7 @@ async function run() {
     invokeRejected: observed.internalsInvoke === 'undefined' && observed.windowIpc === 'undefined',
     parentBlocked: observed.parentDocument.threw && observed.parentInternals.threw,
     moduleImportWorks: observed.moduleImport.ok,
+    mediaRefused: observed.ownMedia.length === 2,
     localStorageThrows: observed.localStorage.threw,
     observed,
   };

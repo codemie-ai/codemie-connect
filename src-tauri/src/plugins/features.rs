@@ -126,7 +126,7 @@ mod tests {
     use crate::plugins::install::admit;
     use crate::plugins::manager::PluginManager;
     use crate::plugins::manifest::{parse_manifest, MANIFEST_FILE};
-    use crate::plugins::services::testing::{FakeGh, Picked};
+    use crate::plugins::services::testing::{FakeGh, Opened, Picked};
     use crate::plugins::services::{http, Outside};
     use crate::plugins::testkit::{self, NoGit};
     use crate::workspace::models::{Operation, Request};
@@ -191,6 +191,7 @@ mod tests {
                 picker: Arc::new(Picked::default()),
                 signin: Arc::new(FakeGh::default()),
                 http: http::Client::new(),
+                codemie: Arc::new(Opened::default()).wire(&core.paths.private),
             };
             let manager = PluginManager::new(core.clone(), outside, Limits::default());
             let paths = PluginPaths::new(&core.paths.data, &core.paths.private);

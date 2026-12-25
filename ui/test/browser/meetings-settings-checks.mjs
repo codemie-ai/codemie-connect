@@ -10,7 +10,7 @@ const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const toggleOf = action => `label.ws-switch:has([data-action="${action}"])`;
 
-export async function meetingSettingsChecks({ open, check, assert, shot, quiet, settled }) {
+export async function meetingSettingsChecks({ open, check, assert, shot, quiet, settled, armed }) {
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
   const waitCall = (page, op, test = '() => true') => page.waitForFunction(([o, t]) => window.__bridgeCalls.some(([x, d]) => x === o && new Function('d', `return (${t})(d)`)(d)), [op, test]);
@@ -181,7 +181,7 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] .ws-menu > summary`);
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] [data-action="meetings-settings-tpl-delete"]`);
         await page.waitForSelector(`${dialog}:has-text("Delete “Client recap”?")`);
-        await page.waitForTimeout(450);
+        await armed(page);
         await page.click(submit);
         await page.waitForFunction(id => !document.querySelector(`.ws-ms-tpl-card[data-template="${id}"]`), mine);
         await page.waitForFunction(() => !document.querySelector('.ws-modal[open]') && document.activeElement?.dataset.action === 'meetings-settings-tpl-new');

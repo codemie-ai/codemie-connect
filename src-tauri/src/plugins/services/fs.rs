@@ -5,10 +5,13 @@
 //! Changing files needs `folders.write`, never touches a hidden file or folder (`.git`) but the few
 //! Echo allows (`hidden::hidden_ok`), replaces a file atomically (or only over the text the plugin
 //! read, `{ifSha}`, or only where nothing is, `{createNew}`), and a move never replaces another
-//! file (PLUGIN-ENGINE.md §8). A hidden folder, or one inside it, is never given.
+//! file (PLUGIN-ENGINE.md §8). A hidden folder, or one inside it, is never given, nor one that has
+//! to do with Connect's own (`touches_own`).
 use super::store::inside;
 use super::{at, bad, io_failed, permission, read_json, text, write_json, Granted, Services};
 use crate::plugins::host::{ErrorCode, HostError};
+use crate::plugins::registry::PluginPaths;
+use crate::storage::location::{canonical, starts_with_ci};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -37,13 +40,20 @@ fn grants_file(s: &Services, id: &str) -> PathBuf {
     s.data_of(id).join("folders.json")
 }
 
-/// The roots granted to the plugin, as the plugin sees them.
-pub fn roots(s: &Services, id: &str) -> Vec<String> {
-    granted_roots(&s.paths, id)
+/// The roots granted to plugin `id` under `paths`, for those who read them by themselves (the
+/// frames' image route, Reply Twin): without those that `root_of` refuses for `touches_own`.
+pub fn granted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
+    let mut all = noted_roots(paths, id);
+    all.retain(|root| !touches_own(paths, &real(Path::new(root))));
+    all
 }
 
-/// The roots granted to plugin `id` under `paths` (for the frames' image route too).
-pub fn granted_roots(paths: &crate::plugins::registry::PluginPaths, id: &str) -> Vec<String> {
+/// The roots granted to the plugin, as the plugin sees them.
+pub fn roots(s: &Services, id: &str) -> Vec<String> {
+    noted_roots(&s.paths, id)
+}
+
+fn noted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
     read_json(&paths.data_of(id).join("folders.json"), json!([]))
         .as_array()
         .into_iter()
@@ -53,6 +63,40 @@ pub fn granted_roots(paths: &crate::plugins::registry::PluginPaths, id: &str) ->
         .collect()
 }
 
+/// Whether the folder with this real path is one of Connect's own, holds one or lies in one. A
+/// plugin that writes there could give itself what the user never agreed to, or change a program
+/// that Connect starts, and one that reads there has the sign-ins.
+fn touches_own(paths: &PluginPaths, folder: &Path) -> bool {
+    let folder = plain(folder);
+    let own = paths
+        .own()
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty());
+    own.map(|own| plain(&real(&own)))
+        .any(|own| starts_with_ci(&folder, &own) || starts_with_ci(&own, &folder))
+}
+
+/// The real path, also of one that isn't there yet.
+fn real(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| canonical(path))
+}
+
+/// The usual name of a real path. macOS has a second one for all that isn't the system's own.
+fn plain(real: &Path) -> PathBuf {
+    let second = Path::new("/System/Volumes/Data");
+    match real.strip_prefix(second) {
+        Ok(rest) => Path::new("/").join(rest),
+        Err(_) if second.starts_with(real) => "/".into(),
+        Err(_) => real.into(),
+    }
+}
+
+fn is_own(root: &str) -> HostError {
+    permission(format!(
+        "{root} is, holds or lies in a folder where Connect keeps its own files: pick another folder"
+    ))
+}
+
 /// Grants a folder the user picked; returns it as the plugin will name it (its real path).
 pub fn grant(s: &Services, id: &str, dir: &Path) -> Result<String, HostError> {
     let real = dunce::canonicalize(dir).map_err(|e| io_failed("use that folder", &e))?;
@@ -60,6 +104,9 @@ pub fn grant(s: &Services, id: &str, dir: &Path) -> Result<String, HostError> {
         return Err(bad("that isn't a folder"));
     }
     let root = real.display().to_string();
+    if touches_own(&s.paths, &real) {
+        return Err(is_own(&root));
+    }
     if let Some(h) = hidden_part(&real) {
         return Err(permission(format!(
             "{root} is a hidden folder or inside one (“{h}”), where other programs keep their settings: pick a folder that isn't hidden"
@@ -85,6 +132,10 @@ pub(crate) fn root_of(s: &Services, p: &Granted, root: &str) -> Result<PathBuf, 
     let real = dunce::canonicalize(root).map_err(|e| io_failed("open the folder", &e))?;
     if real != Path::new(root) {
         return Err(permission(format!("“{root}” has become a link")));
+    }
+    // What was given before may hold them by now.
+    if touches_own(&s.paths, &real) {
+        return Err(is_own(root));
     }
     Ok(real)
 }
@@ -638,12 +689,19 @@ fn stat(root: &Path, rel: &str, o: &Value) -> Result<Value, HostError> {
     Ok(out)
 }
 
+/// The title of a window of the system that a plugin opens. Connect's own begin with “Connect:”, so
+/// no plugin's name gives one that does.
+pub(super) fn window_title(p: &Granted, prompt: &str) -> String {
+    let title = format!("{} — {prompt}", p.name.replace(':', ""));
+    title.chars().take(200).collect()
+}
+
 /// `system.pickFolder(prompt)`: the user's choice is granted to the plugin.
 pub async fn pick_folder(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError> {
     p.needs("folders", "read folders you pick")?;
     let prompt = at(args, 0).as_str().unwrap_or("Choose a folder");
-    let title: String = format!("{} — {prompt}", p.name).chars().take(200).collect();
-    match s.outside.picker.pick(title).await {
+    let _turn = s.window().map_err(|f| bad(f.message))?;
+    match s.outside.picker.pick(window_title(p, prompt)).await {
         Some(dir) => Ok(json!(grant(s, &p.id, &dir)?)),
         None => Ok(Value::Null),
     }
@@ -668,6 +726,7 @@ pub fn which(name: &str) -> Result<Value, HostError> {
 mod tests {
     use super::super::testing::Env;
     use super::*;
+    use crate::ai::discover::home_dir;
 
     /// A plugin with a granted folder holding `notes/a.md`, `notes/b.txt` and `.git/config`.
     fn granted(env: &Env, uses: Value) -> String {
@@ -943,6 +1002,150 @@ mod tests {
                 .contains("is a hidden folder or inside one (“.config”)"),
             "{e}"
         );
+    }
+
+    /// How the refusal of a folder with Connect's own data ends.
+    const OWN: &str = "Connect keeps its own files: pick another folder";
+
+    /// What the user allowed a plugin stands in a file there, and so do sign-ins.
+    #[test]
+    fn a_folder_with_connects_own_data_is_never_given() {
+        let env = Env::new();
+        let root = granted(&env, json!({"folders": {"write": true}}));
+        let dir = dunce::canonicalize(env.dir.path()).unwrap();
+        std::fs::create_dir_all(dir.join("private/codemie")).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let picks = |folder: &Path| {
+            env.picker.next(folder);
+            rt.block_on(env.call_async("vaults", "system.pickFolder", json!(["x"])))
+        };
+        // It, one that holds it, and one in it.
+        let own = [
+            "data",
+            "data/plugins",
+            "data/plugins/data/vaults",
+            "private",
+            "private/codemie",
+        ];
+        let mut own: Vec<PathBuf> = own.iter().map(|own| dir.join(own)).collect();
+        own.extend([dir.clone(), dir.parent().unwrap().into()]);
+        // The same under other names.
+        let shouted = dir.join("DATA/Plugins");
+        if shouted.is_dir() {
+            own.push(shouted);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let second = Path::new("/System/Volumes/Data");
+            own.push(second.join(dir.strip_prefix("/").unwrap()).join("data"));
+            own.push("/System/Volumes".into());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("data"), dir.join("alias")).unwrap();
+            own.push(dir.join("alias"));
+        }
+        for folder in own {
+            let e = picks(&folder).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Permission, "{e}");
+            assert!(e.message.ends_with(OWN), "{e}");
+        }
+        // Others in the data folder are the user's to give.
+        std::fs::create_dir_all(dir.join("data/Notes")).unwrap();
+        let notes = picks(&dir.join("data/Notes")).unwrap();
+        assert_eq!(
+            env.call("vaults", "fs.folders", json!([])).unwrap(),
+            json!([root, notes])
+        );
+        env.call("vaults", "fs.write", json!([notes, "a.md", "x"]))
+            .unwrap();
+    }
+
+    /// Programs that Connect starts or loads: a plugin that could change them would run as Connect.
+    #[test]
+    fn a_folder_with_connects_programs_is_its_own() {
+        let env = Env::new();
+        let paths = &env.services.paths;
+        let own = |folder: &Path| touches_own(paths, &canonical(folder));
+        // Its Node and its CLI, and what lies beside them.
+        let node = crate::commands::runtime::node_bin_dir().unwrap();
+        let cli = crate::commands::runtime::cli_bin_dir_for_home(&home_dir()).unwrap();
+        let both = node.ancestors().find(|p| cli.starts_with(p)).unwrap();
+        for folder in [&node, &cli, both, both.parent().unwrap()] {
+            assert!(own(folder), "{}", folder.display());
+        }
+        #[cfg(target_os = "macos")]
+        for (folder, is_own) in [
+            ("Library/Application Support/CodeMie", true),
+            ("Library/Caches/com.epam.codemie.installer", true),
+            ("Library/Mobile Documents/com~apple~CloudDocs", false),
+            ("CodeMie Connect/Meetings", false),
+            ("Documents", false),
+        ] {
+            assert_eq!(own(&home_dir().join(folder)), is_own, "{folder}");
+        }
+        // What the speech library reads, in the data folder.
+        let data = paths.root.parent().unwrap();
+        assert!(own(&crate::recording::speech::models::models_dir(data)));
+        assert!(!own(&data.join("recordings")));
+    }
+
+    /// One that was given before Connect looked at that, or before its own data came there.
+    #[test]
+    fn a_folder_with_connects_own_data_is_of_no_use() {
+        let env = Env::new();
+        let root = granted(&env, json!({"folders": {"write": true}}));
+        let paths = &env.services.paths;
+        let data = dunce::canonicalize(paths.root.parent().unwrap()).unwrap();
+        let noted = json!([root, data]);
+        write_json(&grants_file(&env.services, "vaults"), &noted).unwrap();
+        std::fs::write(paths.registry(), "{}").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let refused = |folder: &Value, of: &str| {
+            for (name, args) in [
+                ("fs.read", json!([folder, of])),
+                ("fs.list", json!([folder, "plugins"])),
+                ("fs.stat", json!([folder, of])),
+                ("fs.write", json!([folder, of, "[]"])),
+                ("fs.append", json!([folder, of, "x"])),
+                ("fs.move", json!([folder, of, "registry.md"])),
+                ("fs.remove", json!([folder, of])),
+            ] {
+                let e = env.call("vaults", name, args).unwrap_err();
+                assert_eq!(e.code, ErrorCode::Permission, "{name}: {e}");
+                assert!(e.message.ends_with(OWN), "{name}: {e}");
+            }
+            for (name, args) in [
+                ("fs.walk", json!([folder])),
+                ("fs.readMany", json!([folder, [of]])),
+            ] {
+                let e = rt.block_on(env.call_async("vaults", name, args));
+                let e = e.unwrap_err();
+                assert!(e.message.ends_with(OWN), "{name}: {e}");
+            }
+        };
+        refused(&json!(data), "plugins/registry.json");
+        assert_eq!(std::fs::read(paths.registry()).unwrap(), b"{}");
+        // Nor for those who read the folders of a plugin by themselves.
+        let left = granted_roots(paths, "vaults");
+        assert_eq!(left, std::slice::from_ref(&root));
+        // The plugin can still give it back.
+        env.call("vaults", "fs.forget", json!([data])).unwrap();
+        assert_eq!(
+            env.call("vaults", "fs.folders", json!([])).unwrap(),
+            json!([root])
+        );
+
+        // Connect's folder lies in the plugin's by now.
+        #[cfg(unix)]
+        {
+            env.call("vaults", "fs.read", json!([root, "notes/a.md"]))
+                .unwrap();
+            let there = Path::new(&root).join("plugins");
+            std::fs::rename(&paths.root, &there).unwrap();
+            std::os::unix::fs::symlink(&there, &paths.root).unwrap();
+            refused(&json!(root), "notes/a.md");
+        }
     }
 
     #[test]

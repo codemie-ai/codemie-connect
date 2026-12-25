@@ -268,6 +268,7 @@
       mailThread: deferred('m365.mailThread'),
       chat: deferred('m365.chat'),
     },
+    codemie: { call: deferred('codemie.call') },
     git: {
       info: deferred('git.info'),
       status: deferred('git.status'),

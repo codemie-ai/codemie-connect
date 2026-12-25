@@ -5,6 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runMarketSmoke, recordCalls, SMOKE_CALL } from '../plugins/market-smoke.js';
+import { installDocument } from './mini-dom.mjs';
+import { openModal } from '../workspace/ui.js';
 
 /** Connect as the smoke sees it: plugins_request, the manager's state, the frames' host. */
 function fakeConnect({ refuse = {}, problems = {}, frames = {}, loadsAfter = 2 } = {}) {
@@ -96,6 +98,34 @@ test('installs every offered plugin by its sheet hash and opens each page, secti
   assert.deepEqual(by.obsidian.frame, { ready: true, error: '', errors: [], calls: [] });
   // An error a page reported is the page's.
   assert.deepEqual(by.github.views[0].errors, ['Unhandled rejection: boom']);
+});
+
+test('a consent dialog is agreed to in a window nobody sees, which draws no frames', async t => {
+  const document = installDocument();
+  globalThis.CSS = { escape: String };
+  t.after(() => { for (const name of ['document', 'CSS', 'FormData', 'requestAnimationFrame', 'cancelAnimationFrame']) delete globalThis[name]; });
+  const c = fakeConnect({ frames: { github: {} } });
+  const lines = ['claude', 'network', 'files', 'folders', 'skills'];
+  const invoke = async (cmd, args) => {
+    if (args?.op === 'catalog') return { plugins: [{ id: 'github', version: '1.0.0', refusal: null }] };
+    if (args?.op === 'inspect') return { sheet: lines.map(key => ({ key })), sheetHash: 'hash' };
+    return c.invoke(cmd, args);
+  };
+  // Settings, as much of it as the smoke presses.
+  document.body.innerHTML = '<div class="ws-offer" data-plugin-id="github"><button class="ws-offer-open">GitHub</button></div><button data-action="plugin-install" data-plugin-id="github">Install</button>';
+  document.querySelector('[data-action=plugin-install]').onclick = () => {
+    const dialog = openModal({
+      title: 'Install GitHub?', submit: 'Install', guard: true,
+      body: `<ol id="plugin-consent">${lines.map(key => `<li><input type="checkbox" name="agree" value="${key}"></li>`).join('')}</ol>`,
+      onSubmit: () => c.invoke('plugins_request', { op: 'install', data: { id: 'github' } }),
+    });
+    const go = dialog.querySelector('[type=submit]');
+    go.disabled = true;
+    dialog.addEventListener('change', () => { go.disabled = dialog.querySelectorAll('[name=agree]:not(:checked)').length > 0; });
+  };
+  const report = await runMarketSmoke({ ...c, invoke, uiInstall: true, market: '/plugins/market', runId: 'run-4', ...quick });
+  assert.equal(report.plugins[0].install, 'installed');
+  assert.equal(report.plugins[0].consentModal.installedViaModal, true);
 });
 
 test('a marketplace that can’t be added, or a manager that never answers, is the report’s error', async () => {

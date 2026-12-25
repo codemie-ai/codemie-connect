@@ -2,12 +2,14 @@ mod ai;
 mod child;
 mod commands;
 mod error;
+mod frame_network;
 mod navigation;
 // Public for the integration tests only. Whatever serves a plugin's files must check containment
 // again at serve time (`plugins::protocol` does); parsing a manifest is not that check.
 #[doc(hidden)]
 pub mod plugins;
 mod recording;
+mod signin_page;
 mod state;
 mod steps;
 mod storage;
@@ -399,6 +401,7 @@ pub fn run() {
             commands::smoke::smoke_mode,
             commands::smoke::smoke_emit,
             commands::smoke::smoke_plugin_report,
+            commands::smoke_network::smoke_network,
             commands::plugin_smoke::smoke_plugins_state,
             commands::plugin_smoke::smoke_plugins_report,
             commands::status_smoke::smoke_status_facts,

@@ -10,6 +10,7 @@
     "installed": null,
     "market": "local",
     "name": "Meeting Recorder",
+    "own": false,
     "reason": null,
     "sheet": [
       {
@@ -41,6 +42,7 @@
       "market": "local",
       "name": "Meeting Recorder",
       "namespace": "local",
+      "own": false,
       "problem": null,
       "settings": [],
       "signin": [],

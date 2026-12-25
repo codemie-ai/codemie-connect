@@ -18,17 +18,27 @@
 // - `go` reaches internal routes only (`internalRoute`), and only from the frame on screen.
 // - A meeting's page draws what a plugin's `call.*` slots say as text only (`callSlots`), never its
 //   HTML; a frame whose page isn't on screen comes over the window only while it shows a sheet.
-import { V, checkFromFrame, errorOf } from './frame/messages.js';
+// - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
+//   opened on its own doesn't count. A call's first dialog opens only while that is still so. The
+//   dialogs and tokens stay here (codemie.js).
+import { V, checkFromFrame, checkFromWindow, errorOf } from './frame/messages.js';
+import { createCodemieBridge } from './codemie.js';
 
 const SANDBOX = 'allow-scripts';
 const DRAW_TIMEOUT_MS = 5000;
 /** A frame not on screen may still navigate this long after the window ran its palette entry. */
 const PALETTE_GRACE_MS = 3000;
-const EMPTY = Object.freeze({ activities: [], sections: [], card: false, panels: [], palette: [], widgets: [], threadProfiles: [] });
+const EMPTY = Object.freeze({ activities: [], sections: [], card: false, cardSettings: [], panels: [], palette: [], widgets: [], threadProfiles: [] });
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const ITEM_ID = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
 /** The most page errors kept for one frame. */
 const MAX_ERRORS = 20;
+/** How often a frame may take the keyboard from one dialog before it is stopped. */
+const MAX_GRABS = 5;
+/** How often the window looks who has the keyboard while a dialog is open, besides its `blur`. */
+const WATCH_MS = 250;
+/** What in a dialog may have the keyboard: the setup sheet's panel, a dialog's close button first. */
+const FOCUSABLE = '[tabindex],a[href],button,input,select,textarea';
 const TOP_ROUTES = ['today', 'calendar', 'inbox', 'automations'];
 
 /**
@@ -92,9 +102,10 @@ export function createPluginHost({
   invoke, frameUrl, doc = document, win = window, about = () => ({ name: 'CodeMie Connect', version: '', engine: '1.0' }),
   theme = () => 'light', whereNow = () => ({ view: 'today', section: '', route: '' }),
   onChange = () => {}, onGo = () => {}, onNotice = () => {}, onCopy = () => {}, onOpen = () => {}, now = () => Date.now(),
-  confirmSkill = async () => false, onSlots = () => {}, onCall = () => {},
+  confirmSkill = async () => false, codemieDialogs = { open: async () => null }, onSlots = () => {}, onCall = () => {},
 }) {
-  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt} */
+  const codemie = createCodemieBridge({ send: (op, data) => invoke('plugins_request', { op, data }), dialogs: codemieDialogs, now });
+  /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt, sheet, sheetAsked, grabs, stopped} */
   const frames = new Map();
   let target = null;
   let layer = null;
@@ -102,6 +113,12 @@ export function createPluginHost({
   /** The meeting the Meetings page shows, as Echo's call (or null), and as JSON. */
   let call = null;
   let callJson = 'null';
+  /** Connect's dialog on top (or null), and what in it had the keyboard last. */
+  let dialog = null;
+  let field = null;
+  let watch = 0;
+  /** The dialog had the keyboard since a frame last took it. */
+  let had = true;
 
   function mount(container) {
     layer = doc.createElement('div');
@@ -134,7 +151,7 @@ export function createPluginHost({
     const rec = {
       id: p.id, name: String(p.name || p.id), version: String(p.version || ''), client: String(p.client), key: keyOf(p),
       el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', errors: [], ready: false, shown: false,
-      paletteAt: 0, generation: 0, slots: null, sheet: false,
+      paletteAt: 0, generation: 0, slots: null, sheet: false, sheetAsked: false, grabs: 0, stopped: false,
       storage: Promise.resolve(invoke('plugins_request', { op: 'client_storage', data: { id: p.id } }))
         .then(r => (r && r.items && typeof r.items === 'object' ? r.items : {}), () => ({})),
       // Its own phrases that name Echo, which its frame says in Connect's words.
@@ -165,11 +182,13 @@ export function createPluginHost({
   async function connect(rec) {
     const generation = ++rec.generation;
     closePort(rec);
+    codemie.end(rec);
     rec.contrib = EMPTY;
     rec.ready = false;
     rec.error = '';
     rec.slots = null;
     rec.sheet = false;
+    rec.sheetAsked = false;
     const storage = await rec.storage;
     const phrases = await rec.phrases;
     if (generation !== rec.generation || frames.get(rec.id) !== rec || !rec.el?.contentWindow) return;
@@ -182,6 +201,7 @@ export function createPluginHost({
       plugin: { id: rec.id, name: rec.name, version: rec.version, client: rec.client, phrases },
       host: about(), theme: theme(), where: whereFor(rec.shown ? target : null), storage,
     }, '*', [channel.port2]);
+    if (dialog) send(rec, { kind: 'event', type: 'cover', on: true });
     if (rec.shown) send(rec, { kind: 'event', type: 'show', target: frameTarget(target), where: whereFor(target) });
     if (call) send(rec, { kind: 'event', type: 'call', call, where: whereFor(rec.shown ? target : null) });
     onChange();
@@ -206,6 +226,7 @@ export function createPluginHost({
     const rec = frames.get(id);
     if (!rec) return;
     send(rec, { kind: 'event', type: 'unload' });
+    codemie.end(rec);
     rec.generation++;
     frames.delete(id);
     const el = rec.el;
@@ -215,6 +236,69 @@ export function createPluginHost({
       el?.remove();
     }, 50);
     if (target?.id === id) target = null;
+  }
+
+  // ------------------------------------------------------------ a dialog of Connect's
+
+  /** The dialog on top now (an element), or null. While there is one the keyboard is its: each
+   *  frame is told, and one that takes it all the same gives it back at once. */
+  function cover(next) {
+    const was = dialog;
+    dialog = next || null;
+    if (dialog !== was) field = dialog?.contains(doc.activeElement) ? doc.activeElement : null;
+    if (!dialog === !was) return;
+    had = true;
+    for (const rec of frames.values()) {
+      rec.grabs = 0;
+      send(rec, { kind: 'event', type: 'cover', on: !!dialog });
+    }
+    const listen = dialog ? 'addEventListener' : 'removeEventListener';
+    win[listen]('blur', keepSoon);
+    doc[listen]('focusin', keptBy);
+    if (dialog) watch = win.setInterval(keep, WATCH_MS);
+    else win.clearInterval(watch);
+  }
+
+  function keptBy(event) {
+    if (!dialog?.contains(event.target)) return;
+    field = event.target;
+    had = true;
+  }
+
+  /** Not in the event itself: the browser would go on and give the frame the keyboard after it. */
+  function keepSoon() {
+    win.setTimeout(keep);
+  }
+
+  /** The keyboard goes back into the dialog: to the field it was in or, when that is gone or off, to
+   *  the first that can have it. A key pressed since the frame took it went to the frame, so one that
+   *  goes on taking it is stopped; what can't be given back yet was still taken only once. */
+  function keep() {
+    const rec = dialog && [...frames.values()].find(r => r.el && r.el === doc.activeElement);
+    if (!rec) return;
+    // With another app in front this could bring the window there.
+    if (doc.hasFocus()) win.focus();
+    const taken = had;
+    had = false;
+    for (const el of [field, ...dialog.querySelectorAll(FOCUSABLE)]) {
+      el?.focus({ preventScroll: true });
+      had = dialog.contains(doc.activeElement);
+      if (had) break;
+    }
+    if (taken && ++rec.grabs > MAX_GRABS) stop(rec);
+  }
+
+  /** Takes a frame away for what it did, until its plugin is turned off and on or updated. */
+  function stop(rec) {
+    rec.generation++;
+    closePort(rec);
+    codemie.end(rec);
+    rec.el.remove();
+    Object.assign(rec, {
+      el: null, contrib: EMPTY, ready: false, slots: null, sheet: false, sheetAsked: false, stopped: true,
+      error: 'Connect stopped it, because it kept taking the keyboard from a dialog. Turn the plugin off and on to start it again.',
+    });
+    onChange();
   }
 
   // ------------------------------------------------------------ messages from a frame
@@ -236,6 +320,7 @@ export function createPluginHost({
           activities: m.activities,
           sections: m.sections,
           card: m.card,
+          cardSettings: m.cardSettings || [],
           panels: m.panels,
           palette: m.palette,
           widgets: m.widgets,
@@ -252,6 +337,7 @@ export function createPluginHost({
   function ask(rec, m) {
     if (m.method === 'command') return invoke('plugin_call', { id: rec.id, command: m.command, args: m.args ?? null, ...(m.files ? { files: m.files } : {}) });
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);
+    if (m.method === 'codemie') return codemie.call(rec, m.op, m.args, () => rec.shown || rec.sheetAsked);
     if (!onScreen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
     if (m.method === 'skill') return skill(rec, m);
     if (m.method === 'session') {
@@ -268,6 +354,7 @@ export function createPluginHost({
       ? await invoke('plugins_request', { op: 'frame_skill_check', data })
       : { name: m.name, path: `~/.claude/skills/${m.name}/SKILL.md` };
     const yes = await confirmSkill({ op: m.op, plugin: rec.name, ...shown });
+    if (yes === null) throw Object.assign(new Error(`Connect couldn’t ask you about /${m.name}: another question is open. Answer it, then try again.`), { code: 'busy' });
     if (!yes) throw Object.assign(new Error(m.op === 'install' ? `You chose not to add /${m.name}.` : `You chose to keep /${m.name}.`), { code: 'cancelled' });
     return invoke('plugins_request', { op: m.op === 'install' ? 'frame_skill_install' : 'frame_skill_remove', data });
   }
@@ -280,7 +367,12 @@ export function createPluginHost({
     } catch (e) {
       reply = { ok: false, error: errorOf(e) };
     }
-    if (rec.port === port) port.postMessage({ v: V, id: m.id, kind: 'reply', ...reply });
+    let sent = { v: V, id: m.id, kind: 'reply', ...reply };
+    // The frame drops an answer that is too long, and would wait for ever.
+    if (m.method === 'codemie' && !checkFromWindow(sent, () => true)) {
+      sent = { v: V, id: m.id, kind: 'reply', ok: false, error: { code: 'limit', message: 'CodeMie’s answer is too long for a plugin.' } };
+    }
+    if (rec.port === port) port.postMessage(sent);
   }
 
   /** The frame on screen: its page, or its sheet over the window. */
@@ -327,10 +419,12 @@ export function createPluginHost({
         return;
       }
       case 'sheet':
+        // The user asked for it when it opens just after its palette entry or ⋯ item ran.
+        rec.sheetAsked = m.open && (rec.sheetAsked || now() - rec.paletteAt < PALETTE_GRACE_MS);
         rec.sheet = m.open;
         place();
-        // Keys go to the sheet over the window (Esc closes it there).
-        if (m.open && !rec.shown) rec.el?.focus?.();
+        // Keys go to the sheet over the window (Esc closes it there), but not from a dialog over it.
+        if (m.open && !rec.shown && !dialog) rec.el?.focus?.();
         return;
       default:
     }
@@ -522,19 +616,19 @@ export function createPluginHost({
   }
 
   const api = {
-    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot, settingSaved,
+    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot, settingSaved, cover,
     /** The pages plugins add, for the sidebar: [{plugin, pluginName, id, label}]. */
     activities: () => list('activities'),
     /** Their Settings sections: [{plugin, pluginName, id, label, badge, settings?, at?}]. */
     sections: () => list('sections'),
     /** Their scope profile slots (`thread.profile`): [{plugin, pluginName, id, label}]. */
     threadProfiles: () => list('threadProfiles'),
-    /** What one plugin's frame has: {loaded, ready, error (the last), errors (each page error it
-     *  reported), height, card, sections, palette, widgets, activities}. */
+    /** What one plugin's frame has: {loaded, ready, stopped (by Connect), error (the last), errors
+     *  (each page error it reported), height, card, cardSettings, sections, palette, widgets, activities}. */
     status(id) {
       const rec = frames.get(id);
       if (!rec) return null;
-      return { loaded: !!rec.el, ready: rec.ready, error: rec.error, errors: [...rec.errors], height: rec.height, ...rec.contrib };
+      return { loaded: !!rec.el, ready: rec.ready, stopped: rec.stopped, error: rec.error, errors: [...rec.errors], height: rec.height, ...rec.contrib };
     },
     shown: () => target,
   };

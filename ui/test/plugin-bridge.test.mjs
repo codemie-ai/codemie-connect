@@ -104,12 +104,16 @@ function shimOf(fw, extra = {}) {
 }
 
 /** The window's bridge over a stand-in document whose iframes hand their messages to a shim. */
-function wired({ invoke, confirmSkill } = {}) {
+function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   const calls = [];
   const fw = frameWindow();
   let shim = null;
   const frames = [];
-  const doc = {
+  // Who has the keyboard in the window: `focused` hears each change.
+  const focused = [];
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: null,
+    hasFocus: () => true,
     createElement(tag) {
       if (tag !== 'iframe') return { ...element(tag), appendChild() {} };
       const el = element('iframe');
@@ -130,8 +134,15 @@ function wired({ invoke, confirmSkill } = {}) {
       return el;
     },
     querySelector: () => null,
-    addEventListener() {},
-  };
+  });
+  const win = Object.assign(new EventTarget(), {
+    setTimeout, clearTimeout, clearInterval, requestAnimationFrame: fn => setTimeout(fn, 0),
+    // A test that fails under an open dialog leaves this running: node ends all the same.
+    setInterval: (fn, ms) => setInterval(fn, ms).unref(),
+    focus() { doc.activeElement = null; focused.push('window'); },
+  });
+  // Told by the test, so three seconds pass at once.
+  const clock = { now: 1_000_000 };
   const events = { go: [], goOpts: [], notices: [], copies: [], opens: [], changes: 0, slots: 0, calls: [] };
   const host = createPluginHost({
     invoke: invoke || (async (cmd, args) => {
@@ -142,8 +153,7 @@ function wired({ invoke, confirmSkill } = {}) {
       throw new Error(`unexpected ${cmd}`);
     }),
     frameUrl: (id, path) => `connect-plugin://${id}/${path}`,
-    doc,
-    win: { addEventListener() {}, setTimeout, clearTimeout, requestAnimationFrame: fn => setTimeout(fn, 0) },
+    doc, win,
     about: () => ({ name: 'CodeMie Connect', version: '2.2.0', engine: '1.0' }),
     theme: () => 'dark',
     onChange: () => { events.changes++; },
@@ -155,9 +165,37 @@ function wired({ invoke, confirmSkill } = {}) {
     onCall: (folder, id) => events.calls.push([folder, id]),
     whereNow: () => ({ view: 'calls', section: '', route: '' }),
     ...(confirmSkill ? { confirmSkill } : {}),
+    ...(codemieDialogs ? { codemieDialogs } : {}),
+    now: () => clock.now,
   });
   host.mount({ appendChild() {} });
-  return { host, calls, fw, frames, events, get shim() { return shim; } };
+  return { host, calls, fw, frames, events, clock, doc, win, focused, get shim() { return shim; } };
+}
+
+/** A dialog of Connect's over `w`'s window with two fields; the first has the keyboard. `redraw`
+ *  puts others in their place; one that is gone, or `off`, can't have the keyboard. */
+function dialogOver(w) {
+  const fields = [];
+  const field = name => ({
+    off: false,
+    focus() {
+      if (this.off || !fields.includes(this)) return;
+      w.doc.activeElement = this;
+      w.focused.push(name);
+      w.doc.dispatchEvent(Object.defineProperty(new Event('focusin'), 'target', { value: this }));
+    },
+  });
+  const redraw = (...names) => { fields.splice(0, fields.length, ...names.map(field)); };
+  redraw('first', 'second');
+  fields[0].focus();
+  w.focused.length = 0;
+  return { fields, redraw, contains: el => fields.includes(el), querySelectorAll: () => [...fields] };
+}
+
+/** Frame `el` takes the keyboard, as a browser tells the window. */
+function grab(w, el) {
+  w.doc.activeElement = el;
+  w.win.dispatchEvent(new Event('blur'));
 }
 
 const HELLO_INSTALLED = { id: 'hello', name: 'Hello', version: '1.0.0', hash: 'abc', enabled: true, client: 'client.js', problem: null };
@@ -272,6 +310,34 @@ test('a_settings_section_names_the_settings_it_shows_and_hears_when_one_is_saved
   t.send({ kind: 'event', type: 'setting', key: 'nobody-shows-it' });
   await settle(30);
   assert.deepEqual(heard, ['web_sites']);
+});
+
+test('a_settings_card_names_the_settings_that_stand_on_its_page_and_hears_when_one_is_saved', async () => {
+  const heard = [];
+  const card = extra => ({ render: () => '<p>Your account</p>', ...extra });
+  const t = await connected(ctx => ctx.settings.add(card({
+    settings: [{ key: 'assistant', draw: false }, 'notify', 'notify', 'Bad key!'], changed: key => heard.push(key),
+  })));
+  const last = t.got.filter(m => m.kind === 'contribution').at(-1);
+  assert.equal(last.card, true);
+  assert.deepEqual(last.cardSettings, [{ key: 'assistant', draw: false }, { key: 'notify', draw: true }]);
+  assert.ok(checkFromFrame(last), 'the window takes it');
+  for (const bad of [[{ key: 'notify' }], [{ key: 'No!', draw: true }], 'notify', [{ key: 'notify', draw: true, label: 'x' }]]) {
+    assert.equal(checkFromFrame({ ...last, cardSettings: bad }), null, JSON.stringify(bad));
+  }
+  t.send({ kind: 'event', type: 'setting', key: 'notify' });
+  t.send({ kind: 'event', type: 'setting', key: 'nobody-shows-it' });
+  await settle(30);
+  assert.deepEqual(heard, ['notify']);
+
+  // The window has them with what else the frame gives; a card that names none says nothing of settings.
+  const w = await helloLoaded();
+  assert.deepEqual(w.host.status('hello').cardSettings, []);
+  w.shim.ctx.settings.add(card({ settings: ['mode'] }));
+  await settle(30);
+  assert.deepEqual(w.host.status('hello').cardSettings, [{ key: 'mode', draw: true }]);
+  const plain = await connected(ctx => ctx.settings.add(card()));
+  assert.equal('cardSettings' in plain.got.filter(m => m.kind === 'contribution').at(-1), false);
 });
 
 test('the_window_tells_a_frame_which_of_its_settings_it_saved', async () => {
@@ -414,6 +480,178 @@ test('the_schema_takes_a_sections_settings_and_a_saved_setting_only_as_named', (
   assert.ok(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'web_sites' }));
   assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: '../x' }), null);
   assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'x', value: 1 }), null);
+});
+
+test('a_frame_told_of_a_dialog_takes_no_keyboard_until_it_closes', async () => {
+  const cover = on => ({ v: V, id: 0, kind: 'event', type: 'cover', on });
+  assert.ok(checkFromWindow(cover(true)));
+  assert.equal(checkFromWindow(cover('yes')), null);
+  assert.equal(checkFromWindow({ ...cover(true), dialog: 'Read a web page' }), null, 'a frame isn’t told which dialog');
+
+  const taken = [];
+  const w = wired();
+  class HTMLElement { focus(options) { taken.push([this.name, options]); } }
+  class HTMLInputElement extends HTMLElement { select() { taken.push([this.name, 'select']); } }
+  Object.assign(w.fw.win, { HTMLElement, HTMLInputElement, focus: () => taken.push(['window']) });
+  w.host.sync([HELLO_INSTALLED]);
+  w.frames[0].load();
+  await settle(60);
+  const input = Object.assign(new HTMLInputElement(), { name: 'search' });
+  const all = () => {
+    taken.length = 0;
+    w.fw.win.focus();
+    input.focus({ preventScroll: true });
+    input.select();
+    return taken;
+  };
+  const every = [['window'], ['search', { preventScroll: true }], ['search', 'select']];
+  assert.deepEqual(all(), every, 'no dialog: as the browser has it');
+  w.host.cover(dialogOver(w));
+  await settle();
+  assert.deepEqual(all(), [], 'a dialog is open');
+  w.host.cover(null);
+  await settle();
+  assert.deepEqual(all(), every, 'it closed');
+
+  // A page that loads while a dialog is open hears it, and one that gets a new channel without
+  // loading again (WebKit) never stays deaf to its own focus().
+  w.host.cover(dialogOver(w));
+  await settle();
+  const shim = w.shim;
+  w.fw.win.focus = () => taken.push(['window']);
+  w.frames[0].load();
+  await settle(60);
+  assert.ok(w.shim !== shim && w.shim.state.covered, 'the page that loaded was not told');
+  w.host.cover(null);
+  const { port1, port2 } = new MessageChannel();
+  w.shim.state.covered = true;
+  w.shim.onWindowMessage({
+    source: w.fw.parent, ports: [port2],
+    data: { v: V, id: 0, kind: 'event', type: 'connect', plugin: { id: 'hello', name: 'Hello', version: '1.0.0', client: 'client.js' }, host: { name: 'CodeMie Connect' }, theme: 'light', where: { view: '', section: '', route: '' }, storage: {} },
+  });
+  assert.equal(w.shim.state.covered, false);
+  port1.close();
+});
+
+test('a_frame_that_takes_the_keyboard_from_a_dialog_gives_it_back_and_is_stopped_when_it_goes_on', async () => {
+  const w = await helloLoaded();
+  // No dialog: the frame keeps it.
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, []);
+
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.fields[1].focus();
+  w.focused.length = 0;
+  grab(w, w.el);
+  // Not in the event itself: a browser goes on with the frame after it.
+  assert.deepEqual(w.focused, []);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'second'], 'back to the field it was in');
+  // Something else of the window's, or the window left for another app: nothing to take back.
+  w.focused.length = 0;
+  grab(w, dialog.fields[0]);
+  await settle();
+  assert.deepEqual(w.focused, []);
+  // Another app is in front: no blur tells of it, and the window doesn't come to the front for it.
+  w.doc.hasFocus = () => false;
+  w.doc.activeElement = w.el;
+  await settle(300);
+  assert.deepEqual(w.focused, ['second']);
+  w.doc.hasFocus = () => true;
+
+  // The next dialog begins anew.
+  w.host.cover(null);
+  grab(w, w.el);
+  await settle();
+  assert.ok(w.doc.activeElement === w.el, 'no dialog, and it was taken back');
+  w.host.cover(dialogOver(w));
+  for (let i = 0; i < 5; i++) {
+    grab(w, w.el);
+    await settle(5);
+  }
+  assert.equal(w.el.removed, false, 'five times are taken back');
+  assert.equal(w.host.status('hello').error, '');
+  grab(w, w.el);
+  await settle(5);
+  assert.equal(w.el.removed, true, 'then it is stopped');
+  const status = w.host.status('hello');
+  assert.match(status.error, /taking the keyboard/);
+  assert.deepEqual([status.loaded, status.ready, status.stopped, status.activities], [false, false, true, []]);
+  assert.ok(w.doc.activeElement !== w.el);
+  // It stays stopped while it is the same plugin, and starts when it is turned off and on.
+  w.host.sync([HELLO_INSTALLED]);
+  assert.equal(w.frames.length, 1);
+  w.host.sync([]);
+  w.host.sync([HELLO_INSTALLED]);
+  assert.equal(w.frames.length, 2);
+  assert.equal(w.host.status('hello').stopped, false);
+  w.host.cover(null);
+});
+
+test('a_dialog_whose_field_was_redrawn_gets_the_keyboard_back_all_the_same', async () => {
+  const w = await helloLoaded();
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.redraw('panel', 'other');
+  dialog.fields[0].off = true;
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'other'], 'the first that can have it');
+  // It opened while a frame had the keyboard, and never had it itself.
+  w.host.cover(null);
+  const next = dialogOver(w);
+  w.doc.activeElement = w.el;
+  w.host.cover(next);
+  w.focused.length = 0;
+  grab(w, w.el);
+  await settle();
+  assert.deepEqual(w.focused, ['window', 'first']);
+  w.host.cover(null);
+});
+
+test('a_frame_is_stopped_for_what_it_takes_not_for_how_long_it_cannot_be_given_back', async () => {
+  const w = await helloLoaded();
+  // The window looks often here, so a second and a half pass at once.
+  w.win.setInterval = fn => setInterval(fn, 5).unref();
+  w.win.focus = () => {};
+  const dialog = dialogOver(w);
+  w.host.cover(dialog);
+  dialog.fields.forEach(f => { f.off = true; });
+  grab(w, w.el);
+  await settle(100);
+  assert.ok(w.doc.activeElement === w.el, 'nothing in the dialog could have it');
+  assert.equal(w.host.status('hello').stopped, false, 'it took the keyboard once');
+  // As soon as the dialog can have it, it has it; from then on each time counts again.
+  dialog.fields[1].off = false;
+  await settle(30);
+  assert.ok(w.doc.activeElement === dialog.fields[1]);
+  for (let i = 0; i < 4; i++) {
+    grab(w, w.el);
+    await settle(10);
+  }
+  assert.equal(w.host.status('hello').stopped, false, 'five times');
+  grab(w, w.el);
+  await settle(10);
+  assert.equal(w.host.status('hello').stopped, true);
+  w.host.cover(null);
+});
+
+test('a_sheet_that_opens_under_a_dialog_does_not_get_the_keyboard', async () => {
+  const w = await helloLoaded();
+  let got = 0;
+  w.el.focus = () => { got++; };
+  const sheet = open => w.shim.state.port.postMessage({ v: V, id: 0, kind: 'event', type: 'sheet', open });
+  w.host.cover(dialogOver(w));
+  sheet(true);
+  await settle();
+  assert.equal(got, 0);
+  w.host.cover(null);
+  sheet(false);
+  sheet(true);
+  await settle();
+  assert.equal(got, 1, 'Esc closes it there');
 });
 
 test('the schema takes only the messages it names', () => {
@@ -817,6 +1055,12 @@ test('a_skill_is_added_only_after_connects_own_confirmation', async () => {
   await assert.rejects(ctx.claude.installSkill('twin-me', 'x'), /You chose not to add \/twin-me/);
   await assert.rejects(ctx.claude.removeSkill('twin-me'), /You chose to keep/);
   assert.deepEqual(ops(), ['frame_skill_check', 'frame_skill_install', 'frame_skill_check']);
+  // Nobody was asked, because another question is open: that is no answer of the user's.
+  yes = null;
+  for (const ask of [() => ctx.claude.installSkill('twin-me', 'x'), () => ctx.claude.removeSkill('twin-me')]) {
+    await assert.rejects(ask(), e => e.code === 'busy' && e.message === 'Connect couldn’t ask you about /twin-me: another question is open. Answer it, then try again.');
+  }
+  assert.equal(ops().includes('frame_skill_remove'), false);
   yes = true;
   assert.deepEqual(await ctx.claude.removeSkill('twin-me'), { removed: true });
   // Only on the user's click, in Echo's words; never a name that isn't a skill's.
@@ -1122,4 +1366,250 @@ test('thread_profile_scope_switch_keys_slot_wrapper_by_scope_and_re_reports_same
   await settle(40);
   const heightsAfterRename = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
   assert.ok(heightsAfterRename > heightsAfterTwo, 'same height must be re-reported after scope rename');
+});
+
+/** The `hello` frame over a Rust that answers `ctx.codemie` with `codemie(op, data)`. */
+async function codemieLoaded({ codemie = async () => ({ value: 1 }), codemieDialogs } = {}) {
+  const asked = [];
+  const w = wired({
+    codemieDialogs,
+    invoke: async (cmd, { op, data }) => {
+      if (!op?.startsWith('frame_codemie')) return { items: {} };
+      if (op === 'frame_codemie_start') return null;
+      asked.push([op, data]);
+      return codemie(op, data);
+    },
+  });
+  w.host.sync([HELLO_INSTALLED]);
+  w.frames[0].load();
+  await settle(60);
+  return Object.assign(w, { asked });
+}
+
+test('a_codemie_call_goes_out_with_the_frames_id_and_whether_it_is_on_screen', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  assert.equal(await w.shim.ctx.codemie.call('account.get', { id: 'other' }), false);
+  assert.deepEqual(w.asked, [['frame_codemie', { id: 'hello', op: 'account.get', args: { id: 'other' }, onScreen: false }]]);
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  assert.equal(await w.shim.ctx.codemie.call('account.get'), true);
+  assert.deepEqual(w.asked[1][1].args, {});
+  w.host.show(null);
+  assert.equal(await w.shim.ctx.codemie.call('account.get'), false);
+});
+
+test('a_sheet_counts_for_codemie_only_when_the_user_asked_for_it', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  const onScreen = () => w.shim.ctx.codemie.call('account.get');
+  const sheet = async () => { w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' }); await settle(20); };
+  const close = async () => { w.shim.ctx.ui.closeSheet(); await settle(20); };
+  // On its own: over the window, but not asked for.
+  await sheet();
+  assert.equal(w.frames[0].className, 'ws-plugin-frame ws-plugin-sheet');
+  assert.equal(await onScreen(), false);
+  await close();
+  // From its ⌘K entry, and for as long as that sheet is open.
+  w.host.runPalette('hello', 0);
+  assert.equal(await onScreen(), false, 'the entry alone shows nothing');
+  w.clock.now += 2900;
+  await sheet();
+  assert.equal(await onScreen(), true);
+  w.clock.now += 60_000;
+  assert.equal(await onScreen(), true);
+  await sheet();
+  assert.equal(await onScreen(), true, 'drawn again while open');
+  await close();
+  assert.equal(await onScreen(), false);
+  await sheet();
+  assert.equal(await onScreen(), false, 'another one, on its own');
+  await close();
+  // Too late after the entry.
+  w.host.runPalette('hello', 0);
+  w.clock.now += 3000;
+  await sheet();
+  assert.equal(await onScreen(), false);
+  await close();
+  // From a ⋯ item.
+  w.shim.ctx.slots.add('call.menu', { label: 'Ask', run: () => {} });
+  w.host.setCall(CALL);
+  await settle(30);
+  w.host.runSlot('hello', 0);
+  await sheet();
+  assert.equal(await onScreen(), true);
+  // A page loaded afresh starts without it.
+  w.frames[0].load();
+  await settle(60);
+  assert.equal(await onScreen(), false);
+});
+
+test('a_codemie_dialog_and_its_token_never_reach_the_frame', async () => {
+  const opened = [];
+  let choice = null;
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 'the-token', kind: 'sign_out', facts: { name: 'Mira Holt' } } };
+      if (data.choice === null) throw { code: 'cancelled', message: 'Cancelled' };
+      return { value: { state: 'out' } };
+    },
+    codemieDialogs: { open: async (kind, facts) => { opened.push([kind, facts]); return choice; } },
+  });
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  await settle(20);
+  // Everything the window posts to this frame from now on.
+  const heard = [];
+  const port = w.shim.state.port;
+  const listen = port.onmessage;
+  port.onmessage = event => { heard.push(JSON.stringify(event.data)); listen(event); };
+  await assert.rejects(w.shim.ctx.codemie.call('account.signOut'), { code: 'cancelled', message: 'Cancelled' });
+  choice = true;
+  w.clock.now += 2000;
+  assert.deepEqual(await w.shim.ctx.codemie.call('account.signOut'), { state: 'out' });
+  assert.deepEqual(opened, [['sign_out', { name: 'Mira Holt' }], ['sign_out', { name: 'Mira Holt' }]]);
+  assert.equal(heard.length, 2);
+  assert.ok(!heard.some(m => m.includes('the-token') || m.includes('Mira Holt')));
+});
+
+/** `codemieLoaded` with the page of `hello` on screen, and a Rust whose answer to each call comes only
+ *  when `ask()`'s `answer()` is run, with the question `kind`; a no ends it. */
+async function codemieAsking() {
+  const late = [];
+  const opened = [];
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return new Promise(resolve => late.push(resolve));
+      if (data.choice === null) throw { code: 'cancelled', message: 'Cancelled' };
+      return { value: 'done' };
+    },
+    codemieDialogs: { open: async kind => { opened.push(kind); return true; } },
+  });
+  const page = () => w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  /** Runs `meanwhile` between the call and Rust's question, and gives what the frame heard. */
+  const ask = async (kind, meanwhile = () => {}) => {
+    const heard = w.shim.ctx.codemie.call('account.signOut').then(value => ({ value }), e => ({ code: e.code }));
+    await settle(20);
+    await meanwhile();
+    late.shift()({ confirm: { token: `t-${kind}`, kind, facts: {} } });
+    return heard;
+  };
+  page();
+  return Object.assign(w, { opened, page, ask, answers: () => w.asked.filter(([op]) => op === 'frame_codemie_answer').map(([, d]) => [d.token, d.choice]) });
+}
+
+test('a_codemie_question_that_comes_after_its_page_was_left_is_a_no', async () => {
+  const w = await codemieAsking();
+  assert.deepEqual(await w.ask('stayed'), { value: 'done' });
+  // To a page of Connect's, and to another plugin's.
+  assert.deepEqual(await w.ask('left', () => w.host.show(null)), { code: 'cancelled' });
+  w.host.sync([HELLO_INSTALLED, { ...HELLO_INSTALLED, id: 'other' }]);
+  w.page();
+  assert.deepEqual(await w.ask('other', () => w.host.show({ id: 'other', view: 'activity', activity: 'x' })), { code: 'cancelled' });
+  assert.deepEqual(w.opened, ['stayed'], 'no dialog over another page');
+  assert.deepEqual(w.answers(), [['t-stayed', true], ['t-left', null], ['t-other', null]], 'Rust has each token back');
+  // Nobody said no, so the next question is asked at once; also after another page of its own, or a way back.
+  w.page();
+  assert.deepEqual(await w.ask('within', () => w.host.show({ id: 'hello', view: 'section', section: 'main' })), { value: 'done' });
+  assert.deepEqual(await w.ask('back', () => { w.host.show(null); w.page(); }), { value: 'done' });
+  assert.deepEqual(w.opened, ['stayed', 'within', 'back']);
+});
+
+test('a_codemie_question_of_a_sheet_the_user_asked_for_needs_that_sheet', async () => {
+  const w = await codemieAsking();
+  w.host.show(null);
+  const sheet = async () => { w.host.runPalette('hello', 0); w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' }); await settle(20); };
+  await sheet();
+  assert.deepEqual(await w.ask('open'), { value: 'done' });
+  assert.deepEqual(await w.ask('closed', async () => { w.shim.ctx.ui.closeSheet(); await settle(20); }), { code: 'cancelled' });
+  assert.deepEqual(w.opened, ['open']);
+});
+
+test('a_codemie_question_for_a_page_that_loaded_again_is_a_no', async () => {
+  const w = await codemieAsking();
+  // The slot still shows the plugin, but it is another page now.
+  w.ask('old', async () => { w.frames[0].load(); await settle(60); });
+  await settle(120);
+  assert.deepEqual([w.opened, w.answers()], [[], [['t-old', null]]]);
+  assert.deepEqual(await w.ask('new'), { value: 'done' });
+});
+
+test('a_codemie_dialog_closes_when_its_frame_goes_or_loads_again', async () => {
+  const signals = [];
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 't', kind: 'sign_out', facts: {} } };
+      assert.equal(data.choice, null);
+      throw { code: 'not_found', message: 'gone' };
+    },
+    codemieDialogs: {
+      open: (kind, facts, { signal }) => new Promise(resolve => {
+        signals.push(signal);
+        signal.addEventListener('abort', () => resolve(null));
+      }),
+    },
+  });
+  w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
+  const ask = async () => { w.shim.ctx.codemie.call('account.signOut').catch(() => {}); await settle(20); return signals.at(-1); };
+  // Another plugin comes: nothing happens to this one's dialog.
+  const first = await ask();
+  w.host.sync([HELLO_INSTALLED, { ...HELLO_INSTALLED, id: 'other' }]);
+  assert.equal(first.aborted, false);
+  // Its page loads again.
+  w.frames[0].load();
+  assert.equal(first.aborted, true);
+  await settle(60);
+  const second = await ask();
+  assert.notEqual(second, first);
+  assert.equal(second.aborted, false);
+  // Updated (or turned off, or removed).
+  w.host.sync([{ ...HELLO_INSTALLED, version: '1.0.1' }]);
+  assert.equal(second.aborted, true);
+  await settle(20);
+  assert.equal(w.asked.filter(([op]) => op === 'frame_codemie_answer').length, 2, 'both tokens went back');
+});
+
+test('without_dialogs_a_codemie_question_is_a_no', async () => {
+  const w = await codemieLoaded({
+    codemie: async (op, data) => {
+      if (op === 'frame_codemie') return { confirm: { token: 't', kind: 'sign_in', facts: {} } };
+      assert.equal(data.choice, null);
+      throw { code: 'cancelled', message: 'Cancelled' };
+    },
+  });
+  await assert.rejects(w.shim.ctx.codemie.call('account.signIn'), { code: 'cancelled' });
+});
+
+test('the_schema_takes_a_codemie_call_of_its_size_and_shape_only', async () => {
+  const from = m => checkFromFrame({ v: V, id: 1, kind: 'call', method: 'codemie', ...m });
+  const MB = 1024 * 1024;
+  assert.ok(from({ op: 'account.get', args: {} }));
+  assert.ok(from({ op: 'x'.repeat(40), args: {} }));
+  assert.equal(from({ op: 'x'.repeat(41), args: {} }), null);
+  assert.equal(from({ op: '', args: {} }), null);
+  assert.equal(from({ op: 'account.get' }), null);
+  for (const args of [null, 'x', [1], 5]) assert.equal(from({ op: 'account.get', args }), null);
+  assert.equal(from({ op: 'account.get', args: {}, plugin: 'other' }), null, 'a frame names no plugin');
+  assert.equal(from({ op: 'account.get', args: {}, onScreen: true }), null, 'nor says that it is on screen');
+  assert.ok(from({ op: 'chat.send', args: { text: 'x'.repeat(MB - 100) } }));
+  assert.equal(from({ op: 'chat.send', args: { text: 'x'.repeat(MB) } }), null);
+  assert.ok(from({ op: 'files.paste', args: { data: 'x'.repeat(11 * MB) } }));
+  assert.equal(from({ op: 'files.paste', args: { data: 'x'.repeat(12 * MB) } }), null);
+  // Answers over 1 MB pass for the frame's own CodeMie calls only.
+  const reply = (id, size) => ({ v: V, id, kind: 'reply', ok: true, value: 'x'.repeat(size) });
+  const big = id => id === 7;
+  assert.equal(checkFromWindow(reply(7, 2 * MB)), null);
+  assert.ok(checkFromWindow(reply(7, 2 * MB), big));
+  assert.ok(checkFromWindow(reply(7, 16 * MB - 2), big));
+  assert.equal(checkFromWindow(reply(7, 16 * MB), big), null);
+  assert.equal(checkFromWindow(reply(8, 2 * MB), big), null);
+});
+
+test('a_big_codemie_answer_arrives_and_a_call_too_big_fails_at_once', async () => {
+  const w = await codemieLoaded({ codemie: async () => ({ value: 'x'.repeat(3 * 1024 * 1024) }) });
+  assert.equal((await w.shim.ctx.codemie.call('chat.get', { chat: 'c' })).length, 3 * 1024 * 1024);
+  // Too long for the frame: said, not dropped.
+  const huge = await codemieLoaded({ codemie: async () => ({ value: 'x'.repeat(16 * 1024 * 1024) }) });
+  await assert.rejects(huge.shim.ctx.codemie.call('chat.get', { chat: 'c' }), { code: 'limit' });
+  const before = w.asked.length;
+  await assert.rejects(w.shim.ctx.codemie.call('chat.send', { text: 'x'.repeat(1024 * 1024) }), { code: 'limit' });
+  await assert.rejects(w.shim.ctx.codemie.call('x'.repeat(41)), { code: 'bad' });
+  await assert.rejects(w.shim.ctx.codemie.call('chat.send', 'text'), { code: 'bad' });
+  assert.equal(w.asked.length, before);
 });

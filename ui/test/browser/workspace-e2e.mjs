@@ -38,6 +38,7 @@ function framePath(path) {
 const server = createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '') || 'index.html';
   try {
+    if (path === 'favicon.ico') return res.writeHead(204).end(); // Chrome asks for it once a run.
     if (path.startsWith(FRAMES)) {
       const file = framePath(path);
       if (!file) throw new Error('not a plugin file');
@@ -46,7 +47,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {
         'content-type': TYPES[extname(file)] || 'application/octet-stream',
         'access-control-allow-origin': 'null',
-        'content-security-policy': `default-src ${origin}; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; connect-src 'none'`,
+        'content-security-policy': `default-src ${origin}; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; connect-src 'none'; media-src 'none'; object-src 'none'`,
         'x-content-type-options': 'nosniff',
       });
       res.end(body);
@@ -1422,6 +1423,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       client: m.client, widgets: m.widgets.map(w => ({ id: w.id, label: w.label, about: w.about || '', kind: w.kind, sizes: w.sizes || [] })),
       signin: [{ host: 'github.com', signedIn: !!pl.signedIn.hello, from: pl.signedIn.hello ? 'gh' : null }],
       addresses: m.settings.map(x => ({ key: x.key, label: x.label, help: x.help || null, value: pl.addresses[x.key] || '' })),
+      settings: clone(window.__helloSettings || []),
+      own: !!window.__helloOwn,
       ...(pl.loadErrors[m.id] && p.enabled ? { loadError: pl.loadErrors[m.id] } : {}),
     };
   };
@@ -1444,7 +1447,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     const installed = pl.installed.find(x => x.id === 'hello');
     const obsInstalled = pl.installed.find(x => x.id === 'obsidian');
     return [
-      { ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null },
+      { ...pluginInit.hello.offer, own: !!window.__helloOwn, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null },
       { ...OBSIDIAN_OFFER, installed: obsInstalled && obsInstalled.market === market ? '1.3.0' : null },
       ...clone(pluginInit.others),
     ];
@@ -1628,6 +1631,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     update: () => fail('up_to_date', '“hello” is up to date (1.0.0).'),
     remove: d => { pl.installed = pl.installed.filter(x => x.id !== d.id); return { removed: d.id, deletedData: !!d.deleteData }; },
+    set_setting: d => { window.__helloSettings.find(x => x.key === d.key).value = d.value; return helloView(); },
     signin: d => { pl.signedIn[d.id] = true; return clone(pluginInit.signin.signin); },
     signout: d => { delete pl.signedIn[d.id]; return clone(pluginInit.signin.signout); },
     set_addresses: d => { pl.addresses[d.key] = d.value.trim(); return helloView(); },
@@ -1640,7 +1644,30 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (d.items) pl.storage[d.id] = clone(d.items);
       return { items: clone(pl.storage[d.id] || {}) };
     },
+    // A skill for the user's own Claude Code, and the address of a page a plugin may read once;
+    // `__pluginSaid` records what the user said to either.
+    frame_skill_check: d => ({ name: d.name, description: 'Notes of Hello', path: `~/.claude/skills/${d.name}/SKILL.md`, replaces: false }),
+    frame_skill_install: d => { window.__pluginSaid.push(['skill', clone(d)]); return { installed: true }; },
+    address_answer: d => { window.__pluginSaid.push(['address', clone(d)]); return null; },
+    // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short, or what
+    // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`,
+    // after `__codemieWait` ms.
+    // `__codemieSent` records what the window asked and sent back.
+    frame_codemie_start: () => null,
+    frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
+      plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true, later: null,
+      calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
+        .map(([tool, input, cut], call) => ({ call, tool, label: false, helper: null, input, cut, tooLong: false, missing: false, script: false })),
+    } } }),
+    frame_codemie_peek: async d => { window.__codemieSent.push(['peek', clone(d)]); await sleep(window.__codemieWait || 0); return { value: window.__codemieLook || { input: codemieMail } }; },
+    frame_codemie_answer: d => {
+      window.__codemieSent.push(['answer', clone(d)]);
+      return d.choice ? { value: { stream: 's-1' } } : fail('cancelled', 'Cancelled');
+    },
   };
+  const codemieMail = `{\n  "to": "mira@example.com",\n  "text": "${'The harbor release is out. '.repeat(200)}Bye"\n}`;
+  window.__codemieSent = [];
+  window.__pluginSaid = [];
   // A native event, as when the user clicks a notification.
   window.__emitNative = (name, payload) => {
     // Live lines pushed to the window are also what a later read of the meeting answers.
@@ -1697,7 +1724,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
           const op = pluginOps[args.op];
           if (!op) throw { code: 'invalid', message: `Mock does not implement plugin request ${args.op}` };
           await sleep(40);
-          return clone(op(args.data || {}));
+          return clone(await op(args.data || {}));
         }
         if (cmd === 'plugin_call') {
           pl.calls.push(clone(args));
@@ -1871,6 +1898,15 @@ const renderSettled = (page, limit = 3000) => page.evaluate(limit => new Promise
 
 /** [renderSettled] as the meetings checks wait for it (4 s). */
 const settled = (page, limit = 4000) => renderSettled(page, limit);
+/** A guarded dialog ignores a submit for 400 ms after it was drawn or changed step: a deliberate
+ *  click waits that long, and until the dialog no longer looks off. */
+const armed = async page => {
+  await page.waitForTimeout(450);
+  await page.waitForFunction(() => {
+    const dialog = [...document.querySelectorAll('.ws-modal[open]')].at(-1);
+    return !dialog || (performance.now() - dialog.armedAt >= 400 && !('still' in dialog.dataset));
+  });
+};
 const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve => {
   let timer;
   const done = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(cap); resolve(); };
@@ -1881,7 +1917,8 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
 }), limit).catch(() => {});
 
 async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false, updates = null, taskProvider = null } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+  // The window writes dates as the browser's language does: the same one on every computer.
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1, locale: 'en-US' });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -1942,9 +1979,9 @@ if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automat
   else if (process.env.WORKSPACE_E2E_ONLY === 'automations-v2') await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'updates') await updateChecks({ open, check, assert, shot });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
-  else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, armed, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'layout') await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
-  else await pluginChecks({ open, check, assert, shot, quiet, OUT });
+  else await pluginChecks({ open, check, assert, shot, quiet, armed, OUT });
   await browser.close();
   server.close();
   const failedOnly = results.filter(r => r[0] === 'FAIL').length;
@@ -2870,6 +2907,13 @@ for (const theme of ['dark', 'light']) {
   });
 
   await check(`${theme}: a new message makes the summary stale and Refresh runs again`, async () => {
+    // A page of its own, so that a fault in the check above isn't told twice.
+    const { page, context, errors } = await open({ theme, hash: '#/inbox', longThread: true });
+    await page.click('.ws-inbox-row[data-id="m-reply-1"]');
+    await summaryPlan(page, { outcome: 'ok', ms: 300, asks: ASKS });
+    await page.click('[data-action="ai-summarize"]');
+    await page.click('[data-action="summary-ask-commit"][data-index="0"]');
+    await page.waitForSelector('.ws-summary-added');
     await page.evaluate(() => window.__setSummaryStale(true));
     await page.waitForSelector('.ws-summary-stale-note');
     assert(/New messages since this summary/.test(await text(page, '.ws-summary-stale-note')), 'note');
@@ -2886,6 +2930,9 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-summary .ws-draft-error:has-text("isn\'t signed in")', { timeout: 5000 });
     assert(await page.locator('.ws-summary-text').count() === 1, 'a failed refresh keeps the old summary');
     await shot(page, `${theme}-summary-refresh-failed`);
+    assert(errors.length === 0, errors.join(' | '));
+    await context.close().catch(() => {});
+    currentPage = null;
   });
 
   await check(`${theme}: summary no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
@@ -2988,7 +3035,7 @@ for (const theme of ['dark', 'light']) {
     await shot(page, `${theme}-recovery-confirm-default`);
     await page.evaluate(() => { window.__useDefaultError = 'Connect couldn’t switch to the default folder: Is a directory (os error 21).'; });
     assert(await page.evaluate(() => document.activeElement?.matches('.ws-modal[open] [data-modal-close]') && document.activeElement.textContent === 'Cancel'), 'a restart is the default button');
-    await page.waitForTimeout(450);
+    await armed(page);
     await page.click('.ws-modal[open] button[type=submit]');
     await page.waitForSelector('.ws-modal[open] .ws-modal-error:has-text("Is a directory")');
     await shot(page, `${theme}-recovery-default-failed`);
@@ -3045,9 +3092,6 @@ const PICK = Object.fromEntries(['ok', 'cloud', 'network', 'tight', 'exfat', 'ex
 const dialog = '.ws-modal[open]';
 const continueButton = `${dialog} .ws-modal-footer button[type=submit]`;
 const settle = page => page.waitForTimeout(220);
-// A guarded dialog ignores a submit within 400 ms of opening or changing step: a deliberate
-// press comes later.
-const armed = page => page.waitForTimeout(450);
 async function pickFolder(page, pick) {
   await page.evaluate(p => { window.__pick = p; }, pick);
   await page.click(`${dialog} [data-action="data-choose"]`);
@@ -3642,7 +3686,7 @@ for (const theme of ['dark', 'light']) {
       await openRowMenu(p, copy, '[data-action="automation-delete"]');
       await copy.locator('[data-action="automation-delete"]').click();
       await p.waitForSelector('.ws-modal[open]:has-text("Delete “Copy of Morning brief”?")');
-      await p.waitForTimeout(450);
+      await armed(p);
       await p.click('.ws-modal[open] button[type=submit]');
       await p.waitForSelector('.ws-auto-row:has-text("Copy of Morning brief")', { state: 'detached' });
       assert(await p.locator('.ws-auto-row').count() === 2, 'two automations left');
@@ -3961,7 +4005,7 @@ await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls
 
 // Settings › Meetings (Task 5): transcripts and folders, note templates and skills, rules and the
 // tester, the glossary typed and linked, tasks.
-await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
+await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, armed, OUT });
 
 // Analytics: Overview, filters, the notice, Refresh and its progress, first open, failed days, an
 // old CLI and an empty Mac, sessions and the drawer, the App tab, and the looks in both themes.
@@ -3976,7 +4020,7 @@ await updateChecks({ open, check, assert, shot });
 
 // Plugins (DESIGN 7.3, Tasks 23–24): add a marketplace, install the synthetic hello plugin, its
 // page and Settings section in their sandboxed frame, Today's plugin widgets, turn it off.
-if (process.env.WORKSPACE_E2E_ONLY !== 'plugins') await pluginChecks({ open, check, assert, shot, quiet, OUT });
+if (process.env.WORKSPACE_E2E_ONLY !== 'plugins') await pluginChecks({ open, check, assert, shot, quiet, armed, OUT });
 
 // Narrow and wide windows keep layouts intact.
 for (const width of [1000, 1680]) {

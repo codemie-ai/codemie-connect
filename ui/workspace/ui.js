@@ -139,13 +139,22 @@ export function toast(message, tone = 'info', action = null) {
 
 // ---------------------------------------------------------------- modal
 
+let openHook = null;
+/** Called when a dialog has opened. */
+export function onModalOpen(fn) {
+  openHook = fn;
+}
+
 let closeHook = null;
 /** Called after any dialog closes, so the controller can re-render deferred state. */
 export function onModalClose(fn) {
   closeHook = fn;
 }
 
-/** A guarded dialog ignores a submit this soon after it opened or changed step. */
+/** How many dialogs there were: two that are open at once have different ids. */
+let titles = 0;
+
+/** A guarded dialog ignores a submit this soon after it was drawn, changed step or was pressed too soon. */
 export const COMMIT_GUARD_MS = 400;
 
 /**
@@ -156,15 +165,20 @@ export const COMMIT_GUARD_MS = 400;
  * For a dialog that commits something hard to undo (a restart, a deletion): `initialFocus:
  * 'cancel'` focuses Cancel, so Enter never commits by default, and `guard` ignores a submit within
  * `COMMIT_GUARD_MS` of opening or of `dialog.arm()` (a step change) and a held-down Enter, so a
- * double click or a repeated key can't commit.
+ * double click or a repeated key can't commit. That time begins when the window has drawn what there
+ * is to read: never while nobody sees it. A press in that moment begins it again, and so does
+ * each further click of a double click however slow: whoever goes on pressing from before the dialog
+ * says no yes. Any dialog, guarded or not, is armed when one that lay over it closes.
  */
 export function openModal({ title, subtitle = '', body = '', submit = 'Save', cancel = 'Cancel', onSubmit, size = 'md', variant = 'primary', workspaceId, onClose, footerExtra = '', initialFocus = 'auto', guard = false }) {
   const restore = document.activeElement;
   const dialog = document.createElement('dialog');
   dialog.className = `ws-modal ws-modal-${size}`;
+  const titleId = `ws-modal-title-${++titles}`;
+  dialog.setAttribute('aria-labelledby', titleId);
   if (workspaceId) dialog.dataset.workspaceId = workspaceId;
   dialog.innerHTML = `<form class="ws-modal-form" novalidate>
-    <header class="ws-modal-header"><div><h2>${e(title)}</h2>${subtitle ? `<p>${e(subtitle)}</p>` : ''}</div><button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-modal-close aria-label="Close dialog">${icon('close')}</button></header>
+    <header class="ws-modal-header"><div><h2 id="${titleId}">${e(title)}</h2>${subtitle ? `<p>${e(subtitle)}</p>` : ''}</div><button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-modal-close aria-label="Close dialog">${icon('close')}</button></header>
     <div class="ws-modal-body">${body}</div>
     <div class="ws-modal-error" role="alert"></div>
     ${submit || cancel ? `<footer class="ws-modal-footer">${footerExtra}<span class="ws-spacer"></span>${cancel ? `<button type="button" class="ws-btn ws-btn-secondary" data-modal-close>${e(cancel)}</button>` : ''}${submit ? `<button type="submit" class="ws-btn ws-btn-${variant}">${e(submit)}</button>` : ''}</footer>` : ''}
@@ -181,22 +195,46 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     if (ev.target === dialog) requestClose().catch(() => {});
   });
   dialog.addEventListener('close', () => {
+    // The one under it comes back into sight, maybe with its button where this one's was. One that
+    // opened after it lay under nothing: this event comes a moment after the closing.
+    const all = [...document.querySelectorAll('.ws-modal')];
+    const top = all.filter(d => d.open).at(-1);
+    if (all.indexOf(top) < all.indexOf(dialog)) top?.arm?.();
     dialog.remove();
     restore?.focus?.({ preventScroll: true });
     onClose?.();
     closeHook?.();
   }, { once: true });
   const form = dialog.querySelector('form');
-  dialog.arm = () => { dialog.armedAt = performance.now(); };
-  dialog.arm();
-  if (guard) {
-    dialog.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && ev.repeat) ev.preventDefault();
-    }, true);
-  }
+  const early = () => performance.now() - dialog.armedAt < COMMIT_GUARD_MS;
+  dialog.armedAt = -Infinity;
+  let frame;
+  dialog.arm = () => {
+    dialog.armedAt = Infinity;
+    cancelAnimationFrame(frame);
+    // The first frame has it; it was drawn when the second begins.
+    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { dialog.armedAt = performance.now(); }); });
+  };
+  if (guard) dialog.arm();
+  // A press that began too soon is so until it ends: a click comes with the button's way up.
+  let tooSoon = false;
+  const press = ev => {
+    // While the window was busy, a press may have waited longer than the dialog does.
+    tooSoon = early() || ev.timeStamp - dialog.armedAt < COMMIT_GUARD_MS || (guard && ev.detail > 1);
+    if (tooSoon) dialog.arm();
+  };
+  const release = () => { if (tooSoon) dialog.arm(); };
+  const isPress = ev => ev.key === 'Enter' || ev.key === ' ';
+  dialog.addEventListener('mousedown', press, true);
+  dialog.addEventListener('mouseup', release, true);
+  dialog.addEventListener('keydown', ev => {
+    if (guard && ev.key === 'Enter' && ev.repeat) ev.preventDefault();
+    if (isPress(ev)) press(ev);
+  }, true);
+  dialog.addEventListener('keyup', ev => { if (isPress(ev)) release(); }, true);
   form.onsubmit = async ev => {
     ev.preventDefault();
-    if (guard && performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
+    if (early()) return;
     if (!onSubmit) return dialog.close();
     const invalid = [...form.elements].find(el => el.willValidate && !el.checkValidity());
     const error = dialog.querySelector('.ws-modal-error');
@@ -222,6 +260,7 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   const first = dialog.querySelector('.ws-modal-body input:not([type=hidden]):not([type=checkbox]), .ws-modal-body textarea, .ws-modal-body select');
   const cancelButton = initialFocus === 'cancel' && dialog.querySelector('.ws-modal-footer [data-modal-close]');
   (cancelButton || first || dialog.querySelector('[type=submit]') || dialog.querySelector('[data-modal-close]'))?.focus({ preventScroll: true });
+  openHook?.();
   return dialog;
 }
 

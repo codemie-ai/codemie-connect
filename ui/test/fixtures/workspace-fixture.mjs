@@ -610,6 +610,14 @@ export const dataLocation = name => contract(`location-${name}`);
 /** A `data_location_check` answer: ok, cloud, network, exfat, tight, existing, existing-data, recovery. */
 export const folderCheck = name => contract(`check-${name}`);
 
+/** What `uses.codemie` asks for, as `capabilities.rs` says it: one sheet line of four parts. */
+const CODEMIE_PARTS = [
+  'Your CodeMie assistants and chats: read them, and send messages as you, with what this plugin knows. Assistants act with their own tools, and some run without asking, also ones that change something. Connect loads the assistants’ pictures, also from the web addresses their authors gave',
+  'Files you choose: send them to CodeMie, and save files from answers where you say',
+  'CodeMie skills: read them, and ask to install them. Connect shows every file first',
+  'CodeMie analytics: read the usage your account can see. For an admin that includes other people’s usage',
+];
+
 /**
  * The browser mock's plugins (`plugins_request`), from the Rust contract answers: the built-in
  * marketplace, a catalog with a Knowledge plugin and one for a newer engine, and the synthetic
@@ -627,6 +635,7 @@ export function pluginContract() {
         { key: 'signin', support: { status: 'partial', limit: 'Connect signs in to GitHub only' }, text: 'Use your sign-in to github.com, and send it to the places it talks to' },
         { key: 'network', support: { status: 'supported' }, text: 'Connect to api.example.com and the addresses you list in its settings' },
         { key: 'scripts', support: { status: 'supported' }, text: 'Run these programs from its package when it syncs or you ask: hello/scripts/read.mjs (up to 30 min) and hello/scripts/signin.mjs (up to 10 min)' },
+        { key: 'codemie', support: { status: 'supported' }, text: CODEMIE_PARTS.join('\n') },
       ],
       sheetHash: 'f00dfeed',
       manifest: hello,
