@@ -420,7 +420,7 @@ async fn end_waiting(
 ) -> Result<bool, Fail> {
     let c = &s.codemie;
     let now = super::read(c, chat, under).await.ok();
-    let _taken = match c.take_chat(chat, under) {
+    let _taken = match c.take_end(chat, under) {
         Err(f) if f.code == "busy" => return Ok(false),
         taken => taken?,
     };

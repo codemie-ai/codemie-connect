@@ -443,6 +443,8 @@ async fn unless_stopped(
         held.chats.tools.stop(chat, calls);
         going = held.chats.streams.going_in(chat);
     });
+    // Whoever hears that they are over may send the next message.
+    slot.free();
     send::end_pause(s, &going).await;
     Err(Fail::of("cancelled"))
 }
@@ -538,6 +540,8 @@ async fn go_on(
         }
     }
     stream.decided(&pause.turn, &pause.answer.asked, &|id| allowed.contains(id));
+    // The answer has the place itself now. It can be heard to wait again before this is over.
+    slot.free();
     follow(s, &stream, Begin::Opened(response));
     Ok(Reply::Value(json!({ "stream": stream.id })))
 }

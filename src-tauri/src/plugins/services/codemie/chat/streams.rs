@@ -142,14 +142,13 @@ impl Stream {
         see(&lock(&self.live))
     }
 
-    /// Changes what is known of the answer, and tells those who wait for it.
+    /// Changes what is known of the answer, and tells those who wait for it. Nobody can read it
+    /// before `news` has it: whoever sees that it waits or is over may do what comes next.
     pub fn change<T>(&self, change: impl FnOnce(&mut Live) -> T) -> T {
-        let (done, version, state) = {
-            let mut live = lock(&self.live);
-            let done = change(&mut live);
-            self.size.store(live.size(), Ordering::Relaxed);
-            (done, live.version(), live.state())
-        };
+        let mut live = lock(&self.live);
+        let done = change(&mut live);
+        self.size.store(live.size(), Ordering::Relaxed);
+        let (version, state) = (live.version(), live.state());
         self.news.send_if_modified(|news| {
             let more = version > news.version;
             if more {
@@ -422,8 +421,12 @@ impl Stream {
         let index = own.map_or(self.about.turn.index, |(turn, _)| turn.index);
         let there = turns.iter_mut().find(|t| t.index == index);
         match (own, there) {
-            // On its way, though something was stored after it.
-            (Some((_, own)), Some(turn)) if own.unended => {
+            // On its way, though something was stored after it; or it waits there, and here nobody
+            // can decide on that yet, or somebody just did.
+            (Some((_, own)), Some(turn))
+                if own.unended
+                    || (own.state == State::Waiting && self.state() == State::Running) =>
+            {
                 let mut answers = turn.to_mut().answers.iter_mut();
                 if let Some(answer) = answers.find(|a| a.at == own.at) {
                     answer.state = self.state();
@@ -456,12 +459,20 @@ pub(in super::super) struct Streams {
     given_up: HashMap<String, Spot>,
 }
 
+/// What is about to happen in a chat.
+#[derive(Clone, Copy, PartialEq)]
+enum Aim {
+    Answer,
+    /// The answers that wait there end.
+    End,
+    Other,
+}
+
 struct Taken {
     n: u64,
     /// `None`: a chat that isn't made yet.
     chat: Option<String>,
-    /// It will be an answer.
-    answers: bool,
+    what: Aim,
     /// The user stopped it before it began.
     stopped: bool,
 }
@@ -487,7 +498,7 @@ impl Streams {
         }
     }
 
-    fn take(&mut self, chat: Option<&str>, answers: bool) -> Result<u64, Fail> {
+    fn take(&mut self, chat: Option<&str>, what: Aim) -> Result<u64, Fail> {
         if chat.is_some_and(|chat| self.is_answering(chat)) {
             return Err(Fail::new("busy", "CodeMie is still answering in this chat"));
         }
@@ -496,8 +507,9 @@ impl Streams {
             .iter()
             .filter(|s| s.state() == State::Running)
             .count();
-        let coming = self.taken.iter().filter(|t| t.answers).count();
-        if answers && running + coming >= RUNNING {
+        let coming = self.taken.iter().filter(|t| t.what == Aim::Answer);
+        let coming = coming.count();
+        if what == Aim::Answer && running + coming >= RUNNING {
             return Err(Fail::new(
                 "limit",
                 "CodeMie is already answering in six chats. Wait for one of them, or stop it",
@@ -507,7 +519,7 @@ impl Streams {
         self.taken.push(Taken {
             n: self.count,
             chat: chat.map(String::from),
-            answers,
+            what,
             stopped: false,
         });
         Ok(self.count)
@@ -519,8 +531,14 @@ impl Streams {
         self.is_taken(chat) || self.all.iter().any(runs)
     }
 
+    /// Who only ends answers there is done when they are over, and that can be heard before it says
+    /// so.
     fn is_taken(&self, chat: &str) -> bool {
-        self.taken.iter().any(|t| t.chat.as_deref() == Some(chat))
+        let mut here = self
+            .taken
+            .iter()
+            .filter(|t| t.chat.as_deref() == Some(chat));
+        here.any(|t| t.what != Aim::End || !self.going_in(chat).is_empty())
     }
 
     /// The streams of this chat that aren't over, whoever's.
@@ -633,13 +651,17 @@ pub(super) struct Slot<'a> {
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        let n = self.n;
-        let free = |held: &mut Held| held.chats.streams.taken.retain(|t| t.n != n);
-        self.c.held_under(self.under, free);
+        self.free();
     }
 }
 
 impl Slot<'_> {
+    /// What it was taken for has begun, or won't.
+    pub fn free(&self) {
+        let free = |held: &mut Held| held.chats.streams.taken.retain(|t| t.n != self.n);
+        self.c.held_under(self.under, free);
+    }
+
     /// Fails when the user stopped this before it began, or the account changed.
     pub fn still(&self) -> Result<(), Fail> {
         self.still_in(&self.c.held())
@@ -681,14 +703,14 @@ impl Slot<'_> {
 }
 
 impl Codemie {
-    fn reserve(&self, chat: Option<&str>, under: u64, answers: bool) -> Result<Slot<'_>, Fail> {
+    fn reserve(&self, chat: Option<&str>, under: u64, what: Aim) -> Result<Slot<'_>, Fail> {
         self.still_under(under)?;
         let mut held = self.held();
         if held.generation != under {
             return Err(Fail::of("cancelled"));
         }
         held.chats.streams.clear();
-        let n = held.chats.streams.take(chat, answers)?;
+        let n = held.chats.streams.take(chat, what)?;
         Ok(Slot { c: self, under, n })
     }
 
@@ -704,12 +726,17 @@ impl Codemie {
     /// Reserves a chat for an answer (`None`: a new one, or one that is on its way already), and a
     /// place among those that run at once.
     pub(super) fn take_place(&self, chat: Option<&str>, under: u64) -> Result<Slot<'_>, Fail> {
-        self.reserve(chat, under, true)
+        self.reserve(chat, under, Aim::Answer)
     }
 
     /// Reserves a chat for something else.
     pub(super) fn take_chat(&self, chat: &str, under: u64) -> Result<Slot<'_>, Fail> {
-        self.reserve(Some(chat), under, false)
+        self.reserve(Some(chat), under, Aim::Other)
+    }
+
+    /// Reserves a chat to end the answers that wait there.
+    pub(super) fn take_end(&self, chat: &str, under: u64) -> Result<Slot<'_>, Fail> {
+        self.reserve(Some(chat), under, Aim::End)
     }
 
     /// Changes what is kept of the account of `under`, when that is still the one in use.

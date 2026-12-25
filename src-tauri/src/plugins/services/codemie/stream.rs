@@ -555,6 +555,13 @@ impl Live {
     /// Nothing more comes until the user decides.
     pub fn wait(&mut self) {
         self.state = State::Waiting;
+        // Until now the page heard that they run (`Step::within`).
+        for at in 0..self.steps.len() {
+            let known = &self.steps[at];
+            if known.shown && known.step.state == State::Waiting {
+                self.show(at);
+            }
+        }
         self.version += 1;
     }
 
@@ -641,8 +648,9 @@ impl Live {
         let mut steps: Vec<usize> = self.changed.range(after + 1..).map(|(_, at)| *at).collect();
         steps.sort_unstable();
         let steps = fitting(STEPS, |cut| {
-            let steps = steps.iter().map(|at| self.steps[*at].step.json(cut.step));
-            steps.collect()
+            let steps = steps.iter().map(|at| &self.steps[*at].step);
+            let waits = self.state == State::Waiting;
+            steps.map(|step| step.within(waits, cut.step)).collect()
         });
         let error = self.error.as_ref().filter(|_| self.state.is_over());
         json!({

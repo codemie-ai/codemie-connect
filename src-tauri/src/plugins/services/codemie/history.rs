@@ -229,6 +229,16 @@ impl Step {
         })
     }
 
+    /// The same in an answer that waits for the user, or doesn't (`waits`). There the server has only
+    /// said so of this call, and nobody can decide on it: it counts as running.
+    pub fn within(&self, waits: bool, most: usize) -> Value {
+        let mut step = self.json(most);
+        if self.state == State::Waiting && !waits {
+            step["state"] = json!(State::Running.word());
+        }
+        step
+    }
+
     /// All that is kept of its input and output: `chat.step`.
     pub fn whole(&self) -> Value {
         let input = self.input.as_deref().filter(|_| !self.is_text);
@@ -443,9 +453,11 @@ impl Answer {
     /// `Answer` of the design, in a turn whose question is `now`.
     fn json(&self, now: &str, names: &Names, cut: Cut) -> Value {
         let asked = Some(&*self.asked).filter(|asked| *asked != now);
+        let waits = self.state == State::Waiting;
+        let steps = self.steps.iter().map(|step| step.within(waits, cut.step));
         json!({
             "text": short(&names.plain(&self.text), cut.text),
-            "steps": self.steps.iter().map(|step| step.json(cut.step)).collect::<Vec<_>>(),
+            "steps": steps.collect::<Vec<_>>(),
             "files": self.files.iter().map(|token| file(token)).collect::<Vec<_>>(),
             "assistant": self.assistant,
             "state": self.state.word(),

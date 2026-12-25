@@ -314,7 +314,10 @@ fn hidden_steps_give_only_the_answer() {
         "interrupted": true, "in_progress": false,
     }})]);
     assert_eq!(live.ended(), Ended::Waiting);
-    assert_eq!(live.since(0, 0, 0)["steps"][0]["state"], "waiting");
+    // Nobody can decide on it before that is stored.
+    assert_eq!(page.look(&live)["steps"][0]["state"], "running");
+    live.wait();
+    assert_eq!(page.look(&live)["steps"][0]["state"], "waiting");
 }
 
 #[test]
