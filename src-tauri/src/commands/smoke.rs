@@ -153,6 +153,16 @@ pub fn run() -> Option<&'static SmokeRun> {
     PLUGIN_RUN.get()
 }
 
+/// Whether this run is the isolation smoke (DESIGN 7.3).
+pub fn isolation() -> bool {
+    run().is_some() && isolation_asked()
+}
+
+/// Whether Connect was started for the isolation smoke, also before that has begun.
+pub fn isolation_asked() -> bool {
+    std::env::var(PLUGIN_SMOKE).is_ok_and(|v| v == "isolation")
+}
+
 /// How a forged IPC call from the isolation probe's frame starts its line. If one ever reached a
 /// command, `smoke_emit` would print it, so the gate hears about it from Rust and not only from
 /// the frame.
@@ -177,16 +187,31 @@ const ISOLATION_GATE: [(&str, bool); 11] = [
     ("moduleImportWorks", true),
     ("mediaRefused", true),
     ("localStorageThrows", true),
-    // The network (`smoke_network`): the frames tried it, nothing of theirs arrived, and the
-    // window's own tries did.
+    ("othersRefused", true),
+    // The network (`smoke_network`): the frames tried it, and nothing of theirs arrived.
     ("networkTried", true),
     ("networkClosed", true),
-    ("networkHeard", true),
 ];
+/// On macOS: the window's own tries did arrive.
+const HEARD: (&str, bool) = ("networkHeard", true);
+/// On Windows nothing arrives from the window either, whose browser has no network. That the
+/// listener hears is shown by another run (`scripts/plugin-frames-windows.ps1`). There WebView2,
+/// not WebKit, must keep frames on the shim page, and the popup must open beside the window.
+const ON_WINDOWS: [(&str, bool); 2] = [("documentsRefused", true), ("popupOpens", true)];
+
+fn isolation_gate(windows: bool) -> Vec<(&'static str, bool)> {
+    let own: &[_] = if windows { &ON_WINDOWS } else { &[HEARD] };
+    [&ISOLATION_GATE, own].concat()
+}
 
 /// The frame's report with Rust's own view added: this run's identity, whether the probe echoed
 /// it (`probeRunId`), whether a forged call got through, which fields fail, and the verdict.
-fn isolation_report(mut report: Value, forged_reached: bool, run: Option<&SmokeRun>) -> Value {
+fn isolation_report(
+    mut report: Value,
+    forged_reached: bool,
+    run: Option<&SmokeRun>,
+    windows: bool,
+) -> Value {
     if !report.is_object() {
         report = json!({ "error": "the report is not an object" });
     }
@@ -201,10 +226,10 @@ fn isolation_report(mut report: Value, forged_reached: bool, run: Option<&SmokeR
         report["invokeRejected"] = json!(false);
     }
     report["forgedIpcReachedRust"] = json!(forged_reached);
-    let mut failed: Vec<&str> = ISOLATION_GATE
-        .iter()
+    let mut failed: Vec<&str> = isolation_gate(windows)
+        .into_iter()
         .filter(|(field, want)| report.get(field).and_then(Value::as_bool) != Some(*want))
-        .map(|(field, _)| *field)
+        .map(|(field, _)| field)
         .collect();
     if run.is_none() || probe_run_id != report["runId"] {
         failed.push("runId");
@@ -223,8 +248,9 @@ pub fn smoke_plugin_report(report: Value) -> CmdResult<Value> {
     }
     let report = isolation_report(
         report,
-        FORGED_IPC_REACHED.load(Ordering::SeqCst),
+        FORGED_IPC_REACHED.load(Ordering::SeqCst) || super::smoke_webview2::heard_a_frame(),
         PLUGIN_RUN.get(),
+        cfg!(windows),
     );
     let path = isolation_report_path();
     let text =
@@ -257,6 +283,7 @@ mod tests {
             "moduleImportWorks": true,
             "mediaRefused": true,
             "localStorageThrows": true,
+            "othersRefused": true,
             "networkTried": true,
             "networkClosed": true,
             "networkHeard": true,
@@ -266,7 +293,7 @@ mod tests {
 
     #[test]
     fn isolation_report_passes_only_when_every_field_holds() {
-        let ok = isolation_report(isolated(), false, Some(&run()));
+        let ok = isolation_report(isolated(), false, Some(&run()), false);
         assert_eq!(ok["pass"], json!(true));
         assert_eq!(ok["failed"], json!([]));
         assert_eq!(ok["forgedIpcReachedRust"], json!(false));
@@ -280,7 +307,7 @@ mod tests {
         assert!(ok["reportedAt"].as_str().is_some_and(|t| t.contains('T')));
 
         // A forged call that reached Rust fails the gate even if the frame saw nothing.
-        let forged = isolation_report(isolated(), true, Some(&run()));
+        let forged = isolation_report(isolated(), true, Some(&run()), false);
         assert_eq!(forged["invokeRejected"], json!(false));
         assert_eq!(forged["pass"], json!(false));
         assert_eq!(forged["failed"], json!(["invokeRejected"]));
@@ -294,13 +321,14 @@ mod tests {
             ("mediaRefused", json!(false)),
             ("localStorageThrows", json!(false)),
             ("localStorageThrows", Value::Null),
+            ("othersRefused", json!(false)),
             ("networkTried", json!(false)),
             ("networkClosed", json!(false)),
             ("networkHeard", json!(false)),
         ] {
             let mut report = isolated();
             report[field] = wrong;
-            let out = isolation_report(report, false, Some(&run()));
+            let out = isolation_report(report, false, Some(&run()), false);
             assert_eq!(out["pass"], json!(false), "{field}");
             assert_eq!(out["failed"], json!([field]), "{field}");
         }
@@ -309,21 +337,37 @@ mod tests {
             json!({ "error": "frame did not report" }),
             false,
             Some(&run()),
+            false,
         );
         assert_eq!(none["pass"], json!(false));
-        assert_eq!(none["failed"].as_array().unwrap().len(), 12);
+        assert_eq!(none["failed"].as_array().unwrap().len(), 13);
+    }
+
+    #[test]
+    fn on_windows_the_window_has_no_network_either_and_webview2_keeps_frames_in() {
+        let mut report = isolated();
+        report["networkHeard"] = json!(false);
+        report["documentsRefused"] = json!(true);
+        report["popupOpens"] = json!(true);
+        let verdict = |report: &Value| isolation_report(report.clone(), false, Some(&run()), true);
+        assert_eq!(verdict(&report)["failed"], json!([]));
+        for field in ["documentsRefused", "popupOpens", "networkClosed"] {
+            let mut report = report.clone();
+            report[field] = json!(false);
+            assert_eq!(verdict(&report)["failed"], json!([field]), "{field}");
+        }
     }
 
     #[test]
     fn a_probe_from_another_run_fails_the_gate() {
         let mut stale = isolated();
         stale["runId"] = json!("an-earlier-run");
-        let out = isolation_report(stale, false, Some(&run()));
+        let out = isolation_report(stale, false, Some(&run()), false);
         assert_eq!(out["pass"], json!(false));
         assert_eq!(out["failed"], json!(["runId"]));
         assert_eq!(out["probeRunId"], json!("an-earlier-run"));
         // Without a run fixed at startup nothing can pass.
-        let unprepared = isolation_report(isolated(), false, None);
+        let unprepared = isolation_report(isolated(), false, None, false);
         assert_eq!(unprepared["pass"], json!(false));
         assert_eq!(unprepared["failed"], json!(["runId"]));
     }

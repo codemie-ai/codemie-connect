@@ -3,6 +3,7 @@ mod child;
 mod commands;
 mod error;
 mod frame_network;
+mod frame_webview2;
 mod navigation;
 // Public for the integration tests only. Whatever serves a plugin's files must check containment
 // again at serve time (`plugins::protocol` does); parsing a manifest is not that check.
@@ -49,6 +50,13 @@ pub fn run() {
     } else {
         tauri::Builder::default()
     };
+    let builder = if plugins::protocol::frames_supported() && !frame_webview2::left_out("key") {
+        frame_webview2::invoke_system(builder)
+    } else {
+        builder
+    };
+    let mut context = tauri::generate_context!();
+    frame_webview2::configure(context.config_mut());
     builder
         // Every webview stays on Connect's own pages; links open in the browser instead.
         .plugin(navigation::guard())
@@ -402,6 +410,9 @@ pub fn run() {
             commands::smoke::smoke_emit,
             commands::smoke::smoke_plugin_report,
             commands::smoke_network::smoke_network,
+            commands::smoke_webview2::smoke_webview2,
+            commands::smoke_webview2::smoke_devtools,
+            commands::smoke_webview2::smoke_popup,
             commands::plugin_smoke::smoke_plugins_state,
             commands::plugin_smoke::smoke_plugins_report,
             commands::status_smoke::smoke_status_facts,
@@ -434,7 +445,7 @@ pub fn run() {
             plugins::commands::plugins_request,
             plugins::commands::plugin_call,
         ]))
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app,event|{
             // Quitting ends the dock's sessions, as closing Terminal.app does, and any plugin scripts.

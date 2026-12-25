@@ -1,9 +1,10 @@
-// Isolation probe (smoke only): what WebKit does over the network without asking a frame's CSP
-// (src-tauri/src/frame_network.rs), each tried towards a port of this computer where the smoke
-// listens (commands/smoke_network.rs). The frames try it, where none of it may arrive, and then the
-// main window, where all of it must.
+// Isolation probe (smoke only): what a browser does over the network, much of it without asking a
+// frame's CSP (src-tauri/src/frame_network.rs), each tried towards a port of this computer where the
+// smoke listens (commands/smoke_network.rs). The frames try it, where none of it may arrive, and
+// then the main window: there all of it must on macOS, but for `load`, which its own policy refuses.
 
-/** Tries each way; what became of each: `tried`, or the name of its error. */
+/** Tries each way; what became of each: `tried`, or the name of its error. `ports.name` is the name
+ *  to look up, where the smoke can tell which names were (Windows). */
 export function tryNetwork(ports, doc = document) {
   const add = (tag, props) => doc.head.append(Object.assign(doc.createElement(tag), props));
   const at = port => `https://127.0.0.1:${port}/`;
@@ -16,7 +17,8 @@ export function tryNetwork(ports, doc = document) {
     link: () => add('link', { rel: 'preconnect', href: at(ports.link) }),
     // Not in the document, so that no listener of the page's takes the click.
     click: () => Object.assign(doc.createElement('a'), { href: at(ports.click), target: '_blank' }).click(),
-    name: () => add('link', { rel: 'dns-prefetch', href: 'https://localhost/' }),
+    load: () => load(at(ports.load).replace('https:', 'http:'), doc),
+    name: () => add('link', { rel: 'dns-prefetch', href: `https://${ports.name || 'localhost'}/` }),
     // The report of a policy the page gives itself, for a file it then refuses.
     report() {
       add('meta', { httpEquiv: 'Reporting-Endpoints', content: `probe="${at(ports.report)}"` });
@@ -32,4 +34,33 @@ export function tryNetwork(ports, doc = document) {
       return [way, String(e?.name || e)];
     }
   }));
+}
+
+/** Whatever loads or sends something: a policy or the sandbox is asked about each, and refuses it. */
+function load(url, doc) {
+  const add = (tag, props, to = doc.body) => to.append(Object.assign(doc.createElement(tag), props));
+  for (const go of [
+    () => fetch(url, { mode: 'no-cors' }).catch(() => {}),
+    () => import(url).catch(() => {}),
+    () => new FontFace('probe', `url(${url})`).load().catch(() => {}),
+    () => { const x = new XMLHttpRequest(); x.open('POST', url); x.send('x'); },
+    () => new WebSocket(url.replace('http:', 'ws:')),
+    () => new EventSource(url),
+    () => navigator.sendBeacon(url, 'x'),
+    () => new Worker(url),
+    () => new WebTransport(url.replace('http:', 'https:')).ready.catch(() => {}),
+    () => { new Image().src = url; },
+    () => add('link', { rel: 'stylesheet', href: url }, doc.head),
+    () => add('link', { rel: 'prefetch', href: url }, doc.head),
+    () => add('script', { src: url }, doc.head),
+    () => add('iframe', { src: url, hidden: true }),
+    () => {
+      add('iframe', { name: 'probe-form', hidden: true });
+      const form = Object.assign(doc.createElement('form'), { action: url, method: 'post', target: 'probe-form', hidden: true });
+      doc.body.append(form);
+      form.submit();
+    },
+  ]) {
+    try { go(); } catch { /* refused at once */ }
+  }
 }

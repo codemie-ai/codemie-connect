@@ -118,6 +118,9 @@ rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# Plugin frames in WebView2 (frame_webview2.rs) and their smoke (commands/smoke_webview2.rs). The
+# version tauri hands its webview out with.
+webview2-com = "0.39"
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Memory", "Win32_System_Threading"] }
 # Meeting recording: Teams call detection (recording/detect/windows.rs, WASAPI), the watcher's awake
 # clock (recording/watch.rs), and the Teams window reader (recording/teams_ui/windows.rs: UI Automation

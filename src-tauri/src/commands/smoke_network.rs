@@ -5,17 +5,22 @@
 use crate::error::{CmdResult, InstallerError};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 const PLACES: [&str; 3] = ["frame", "nested", "main"];
-/// Peer connections come over UDP, the rest over TCP.
-const WAYS: [&str; 4] = ["peer", "link", "click", "report"];
+/// Peer connections come over UDP, the rest over TCP. `load` is whatever loads or sends something,
+/// which a policy is asked about. `move`, a frame that opens the address itself, is tried on
+/// Windows only: on macOS the navigation guard refuses it.
+const WAYS: [&str; 6] = ["peer", "link", "click", "report", "load", "move"];
 
 struct Listener {
     /// place → way → port.
     ports: BTreeMap<&'static str, BTreeMap<&'static str, u16>>,
-    /// The ways something arrived by, as `<place>.<way>`.
+    /// The ways something arrived by, as `<place>.<way>`; `<place>.move.request` when more than a
+    /// connection came, since a browser may connect for a move that the policy then refuses.
     heard: Arc<Mutex<BTreeSet<String>>>,
 }
 
@@ -25,30 +30,37 @@ impl Listener {
         let mut ports = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (place, way) in PLACES.iter().flat_map(|p| WAYS.map(|w| (*p, w))) {
             let any = (Ipv4Addr::LOCALHOST, 0);
-            let (port, arrives): (u16, Box<dyn FnOnce() -> bool + Send>) = if way == "peer" {
+            let heard = heard.clone();
+            let note = move |more: &str| {
+                heard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(format!("{place}.{way}{more}"));
+            };
+            let port = if way == "peer" {
                 let socket = UdpSocket::bind(any)?;
                 let port = socket.local_addr()?.port();
-                (
-                    port,
-                    Box::new(move || socket.recv_from(&mut [0; 2048]).is_ok()),
-                )
+                std::thread::spawn(move || {
+                    if socket.recv_from(&mut [0; 2048]).is_ok() {
+                        note("");
+                    }
+                });
+                port
             } else {
                 let socket = TcpListener::bind(any)?;
-                (
-                    socket.local_addr()?.port(),
-                    Box::new(move || socket.accept().is_ok()),
-                )
+                let port = socket.local_addr()?.port();
+                std::thread::spawn(move || {
+                    for mut stream in socket.incoming().map_while(Result::ok) {
+                        note("");
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                        if way == "move" && matches!(stream.read(&mut [0; 1]), Ok(1)) {
+                            note(".request");
+                        }
+                    }
+                });
+                port
             };
             ports.entry(place).or_default().insert(way, port);
-            let heard = heard.clone();
-            std::thread::spawn(move || {
-                if arrives() {
-                    heard
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(format!("{place}.{way}"));
-                }
-            });
         }
         Ok(Self { ports, heard })
     }
@@ -135,23 +147,34 @@ fn names(_webview: &tauri::Webview, _control: bool) -> CmdResult<Option<usize>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::io::Write;
+    use std::net::TcpStream;
+    use std::time::Instant;
 
     #[test]
     fn the_listener_tells_what_arrived_and_from_where() {
         let listener = Listener::open().unwrap();
         assert!(listener.heard().is_empty());
         let port = |place: &str, way: &str| (Ipv4Addr::LOCALHOST, listener.ports[place][way]);
-        std::net::TcpStream::connect(port("frame", "click")).unwrap();
+        TcpStream::connect(port("frame", "click")).unwrap();
+        let _only_connected = TcpStream::connect(port("frame", "move")).unwrap();
+        let mut asks = TcpStream::connect(port("nested", "move")).unwrap();
+        asks.write_all(b"GET / HTTP/1.1\r\n").unwrap();
         let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         from.send_to(b"x", port("main", "peer")).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
-        while listener.heard().len() < 2 && Instant::now() < until {
+        while listener.heard().len() < 5 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(
             listener.heard().into_iter().collect::<Vec<_>>(),
-            ["frame.click", "main.peer"]
+            [
+                "frame.click",
+                "frame.move",
+                "main.peer",
+                "nested.move",
+                "nested.move.request"
+            ]
         );
     }
 }
