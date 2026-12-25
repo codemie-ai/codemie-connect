@@ -13,7 +13,6 @@ import { gallery } from '../workspace/today-edit-view.js';
 import { pluginWidgetCatalog, pluginWidgetCard, pluginsCard, showPluginsCard, heldText, parseLayoutId } from '../workspace/today-plugins.js';
 import { relativeAge } from '../workspace/format.js';
 import { settings } from '../workspace/view-settings.js';
-import { NO_PAGES } from '../plugins/frame-url.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 
 const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
@@ -571,8 +570,8 @@ test('a plugin whose host half did not load says why, and can still be turned of
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
   // Where Connect opens no plugin page at all, that is no failure of the plugin's.
-  const noPage = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: NO_PAGES, errors: [NO_PAGES] });
-  assert.ok(noPage.includes(NO_PAGES), noPage);
+  const noPage = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Plugin pages open only on macOS for now.', noPage: true, errors: [] });
+  assert.match(noPage, /Plugin pages open only on macOS for now\. What it does without one works here\./);
   assert.doesNotMatch(noPage, /failed/);
 });
 

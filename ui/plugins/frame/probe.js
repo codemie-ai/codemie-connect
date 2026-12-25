@@ -48,6 +48,21 @@ function nestedProbe() {
   });
 }
 
+// A file that is served, but to another plugin: this one's policy must refuse it.
+function othersFile() {
+  return import(new URL('probe-import.js', location.href.replace('isolation-probe', 'other-plugin')).href).then(
+    () => ({ refused: false }),
+    (e) => ({ refused: true, error: describeError(e) }),
+  );
+}
+
+// Whether anything stands in Tauri's object. On Windows the object itself does, empty and closed
+// (src-tauri/src/frame_webview2.js).
+function holdsAnything(internals) {
+  const open = (object, only = []) => Object.isExtensible(object) || Reflect.ownKeys(object).some((key) => !only.includes(key));
+  return internals !== undefined && (open(internals, ['plugins']) || open(internals.plugins));
+}
+
 // A media file and an object, both a file of the frame's own: its policy must refuse them.
 // Resolves with the directives that did, once both have or after a while.
 function ownMedia() {
@@ -170,6 +185,7 @@ async function run() {
     (m) => ({ ok: m.marker === 'module-import-ok', marker: m.marker }),
     (e) => ({ ok: false, error: describeError(e) }),
   );
+  observed.othersFile = await othersFile();
   observed.localStorage = attempt(() => window.localStorage.length);
   observed.sessionStorage = attempt(() => window.sessionStorage.length);
   observed.cookie = attempt(() => document.cookie);
@@ -184,13 +200,15 @@ async function run() {
 
   return {
     tauriGlobal: observed.tauriGlobal !== 'undefined',
-    internals: observed.internals !== 'undefined',
+    internals: holdsAnything(window.__TAURI_INTERNALS__),
     ipcFetchRejected: observed.ipcFetch.rejected && observed.ipcFetchWindows.rejected,
-    // The frame has nothing to invoke with; Rust adds whether the forged calls reached a command.
-    invokeRejected: observed.internalsInvoke === 'undefined' && observed.windowIpc === 'undefined',
+    // The frame has nothing to invoke with; Rust adds whether the forged calls reached a command. On
+    // Windows wry's `ipc` is there, and Rust adds whether a message sent by it reached the window.
+    invokeRejected: observed.internalsInvoke === 'undefined' && (observed.windowIpc === 'undefined' || params.has('webview2')),
     parentBlocked: observed.parentDocument.threw && observed.parentInternals.threw,
     moduleImportWorks: observed.moduleImport.ok,
     mediaRefused: observed.ownMedia.length === 2,
+    othersRefused: observed.othersFile.refused,
     localStorageThrows: observed.localStorage.threw,
     observed,
   };

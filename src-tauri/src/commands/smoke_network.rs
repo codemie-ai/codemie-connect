@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 const PLACES: [&str; 3] = ["frame", "nested", "main"];
-/// Peer connections come over UDP, the rest over TCP. `move`, a frame that opens the address itself,
-/// is tried on Windows only: on macOS the navigation guard refuses it.
-const WAYS: [&str; 5] = ["peer", "link", "click", "report", "move"];
+/// Peer connections come over UDP, the rest over TCP. `load` is whatever loads or sends something,
+/// which a policy is asked about. `move`, a frame that opens the address itself, is tried on
+/// Windows only: on macOS the navigation guard refuses it.
+const WAYS: [&str; 6] = ["peer", "link", "click", "report", "load", "move"];
 
 struct Listener {
     /// place → way → port.

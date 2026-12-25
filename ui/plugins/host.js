@@ -94,8 +94,8 @@ export function openableUrl(raw) {
 }
 
 /**
- * The host. `invoke` is Connect's own invoke; `frameUrl(id, path)` the frame's address
- * (`pluginUrl`); `about()` → {name, version, engine}; `theme()` → 'light' | 'dark'; `whereNow()`
+ * The host. `invoke` is Connect's own invoke; `frameUrl(id, path)` the frame's address, or it
+ * throws why no plugin has a page here (`pluginUrls`); `about()` → {name, version, engine}; `theme()` → 'light' | 'dark'; `whereNow()`
  * → where the window is when no plugin is shown. `on*` are the window's reactions.
  */
 export function createPluginHost({
@@ -150,7 +150,7 @@ export function createPluginHost({
   function create(p) {
     const rec = {
       id: p.id, name: String(p.name || p.id), version: String(p.version || ''), client: String(p.client), key: keyOf(p),
-      el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', errors: [], ready: false, shown: false,
+      el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', noPage: false, errors: [], ready: false, shown: false,
       paletteAt: 0, generation: 0, slots: null, sheet: false, sheetAsked: false, grabs: 0, stopped: false,
       storage: Promise.resolve(invoke('plugins_request', { op: 'client_storage', data: { id: p.id } }))
         .then(r => (r && r.items && typeof r.items === 'object' ? r.items : {}), () => ({})),
@@ -164,6 +164,7 @@ export function createPluginHost({
       src = frameUrl(p.id, `__host/frame.html?v=${encodeURIComponent(rec.key)}`);
     } catch (e) {
       rec.error = errorOf(e).message;
+      rec.noPage = true;
       return;
     }
     const el = doc.createElement('iframe');
@@ -623,12 +624,12 @@ export function createPluginHost({
     sections: () => list('sections'),
     /** Their scope profile slots (`thread.profile`): [{plugin, pluginName, id, label}]. */
     threadProfiles: () => list('threadProfiles'),
-    /** What one plugin's frame has: {loaded, ready, stopped (by Connect), error (the last), errors
-     *  (each page error it reported), height, card, cardSettings, sections, palette, widgets, activities}. */
+    /** What one plugin's frame has: {loaded, ready, stopped (by Connect), error (the last), noPage
+     *  (no plugin has a page here, and `error` says why), errors (each page error it reported), height, card, cardSettings, sections, palette, widgets, activities}. */
     status(id) {
       const rec = frames.get(id);
       if (!rec) return null;
-      return { loaded: !!rec.el, ready: rec.ready, stopped: rec.stopped, error: rec.error, errors: [...rec.errors], height: rec.height, ...rec.contrib };
+      return { loaded: !!rec.el, ready: rec.ready, stopped: rec.stopped, error: rec.error, noPage: rec.noPage, errors: [...rec.errors], height: rec.height, ...rec.contrib };
     },
     shown: () => target,
   };

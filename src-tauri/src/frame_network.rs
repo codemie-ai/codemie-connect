@@ -9,6 +9,8 @@
 //! 3. Connecting ahead of a click on a link: settings of WebKit's that aren't public API
 //!    (`mac::ahead`).
 //!
+//! On Windows 1 is the same, and the browser has no network at all (`frame_webview2`).
+//!
 //! A frame gets its page only once this is done for its webview ([`closed`]). Until then, and for
 //! good where it can't be done, the page stays shut and says why ([`shut_page`]). There is one
 //! exception, [`may_open`]; what stays open with it is in the spec's risks
@@ -17,6 +19,7 @@
 //! The microphone and the camera need nothing here: a frame of another origin has neither unless
 //! its `<iframe>` says so with `allow` (the default of Permissions Policy), and Connect's doesn't.
 use crate::commands::logger::write_line;
+use crate::frame_webview2;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -25,13 +28,9 @@ use tauri::{Runtime, Webview};
 /// Runs in every frame of every webview before the frame's own scripts.
 pub const SCRIPT: &str = include_str!("frame_network.js");
 
-/// What the guard puts into every frame: [`SCRIPT`]. A debug build on Windows can leave it out, for
-/// a second run of the isolation smoke that shows what WebView2 does without it; plugin pages
-/// don't open there.
+/// What the guard puts into every frame: [`SCRIPT`].
 pub fn script() -> &'static str {
-    let without = cfg!(all(windows, debug_assertions))
-        && std::env::var_os("CODEMIE_PLUGIN_SMOKE_NO_SCRIPT").is_some();
-    if without {
+    if frame_webview2::left_out("script") {
         "// left out"
     } else {
         SCRIPT
@@ -40,8 +39,8 @@ pub fn script() -> &'static str {
 
 /// Why a plugin's page stays shut, in the words its place in the window shows. They stand in a
 /// quoted string of [`shut_page`]'s script.
-type Why = &'static str;
-const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
+pub type Why = &'static str;
+pub const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
 /// The first system whose WebKit has the settings `mac::ahead` needs.
 #[cfg(any(target_os = "macos", test))]
 const TOO_OLD: Why = "Plugin pages need macOS 13.3 or newer.";
@@ -95,12 +94,12 @@ fn may_open(settings: bool, rules_cover_links: bool) -> bool {
 }
 
 /// In the session log, which a release build keeps too.
-fn log(text: &str) {
+pub fn log(text: &str) {
     write_line(&format!("Plugin frames: {text}"), "stderr");
 }
 
 /// Notes whether the network is closed in webview `label`; `None`, that it is being closed.
-fn settle(label: &str, is: Option<Result<(), Why>>) {
+pub fn settle(label: &str, is: Option<Result<(), Why>>) {
     let mut closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
     match is {
         Some(is) => closed.insert(label.to_string(), is),
@@ -109,14 +108,36 @@ fn settle(label: &str, is: Option<Result<(), Why>>) {
     SETTLED.notify_all();
 }
 
+/// Whether somebody has said so already.
+#[cfg(any(windows, test))]
+pub fn settled(label: &str) -> bool {
+    let closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    closed.contains_key(label)
+}
+
 /// Closes the network to the frames of a webview that was just made (the guard's
-/// `on_webview_ready`). Off macOS plugin frames aren't served, and only [`SCRIPT`] is there.
+/// `on_webview_ready`). Where plugin pages don't open, only [`SCRIPT`] is there.
 pub fn close<R: Runtime>(webview: Webview<R>) {
     let label = webview.label().to_string();
     // An earlier webview may have had this label (the meeting popup's).
     settle(&label, None);
     #[cfg(target_os = "macos")]
     mac::close(&webview, label);
+    #[cfg(windows)]
+    if crate::plugins::protocol::frames_supported() {
+        frame_webview2::attach(&webview, label);
+    }
+}
+
+/// The page of a webview has begun to load, so on Windows its browser can be asked whether the
+/// network is closed.
+pub fn page_started<R: Runtime>(webview: &Webview<R>) {
+    #[cfg(windows)]
+    if crate::plugins::protocol::frames_supported() {
+        frame_webview2::check(webview, webview.label().to_string());
+    }
+    #[cfg(not(windows))]
+    let _ = webview;
 }
 
 /// Lets `webview` connect ahead again, which the isolation smoke's control needs. Nothing else
@@ -278,11 +299,13 @@ mod tests {
     fn a_page_waits_for_the_rules_and_opens_only_once_they_are_in_force() {
         settle("waits", None);
         assert_eq!(closed_within("waits", MOMENT), None);
+        assert!(!settled("waits"));
         let page = std::thread::spawn(|| closed_within("waits", Duration::from_secs(20)));
         std::thread::sleep(MOMENT);
         assert!(!page.is_finished());
         settle("waits", Some(Ok(())));
         assert_eq!(page.join().unwrap(), Some(Ok(())));
+        assert!(settled("waits"));
         // A new webview under the same label starts over.
         settle("waits", None);
         assert_eq!(closed_within("waits", MOMENT), None);

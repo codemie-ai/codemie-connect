@@ -1139,7 +1139,7 @@ impl Core {
 /// Builds the popup hidden in the top-right corner of the main screen; the page shows it once
 /// it has drawn and asked for its height (`meeting_alert_fit`), so it never flashes empty. It
 /// floats over other apps and every desktop without taking the keyboard from the app in front.
-fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+pub(crate) fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let builder = tauri::WebviewWindowBuilder::new(
         app,
         LABEL,
@@ -1165,6 +1165,10 @@ fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         .accept_first_mouse(true);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
+    let builder = match crate::frame_webview2::browser_args(app.config()) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     let window = builder.build()?;
     if let Some((x, y)) = corner(&window, WIDTH) {
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));

@@ -1,60 +1,18 @@
-//! The isolation smoke on Windows (`smoke`): what WebView2 does with a plugin's frame. Plugin pages
-//! don't open there (`protocol::PLUGIN_FRAMES_SUPPORTED`), and this changes nothing about that. In
-//! this smoke only, it serves Connect's own probe page at the address plugin pages are meant to
-//! get, and notes what WebView2 tells the main window. It stops nothing: the facts are what
-//! opening pages on Windows has to build on (`ui/plugins/webview2-facts.js` puts them in the
-//! report).
-use crate::error::CmdResult;
-use crate::plugins::protocol::{frame_csp, serve, PluginRoots, HOST_DIR, SCHEME};
+//! The isolation smoke on Windows (`smoke`): what WebView2 tells the main window about a plugin's
+//! frame, and the hand the smoke's page needs there (`ui/plugins/webview2-facts.js`). Plugin pages
+//! don't open on Windows outside this smoke (`protocol::PLUGIN_FRAMES_SUPPORTED`).
+use crate::error::{CmdResult, InstallerError};
 use serde::Serialize;
 use std::sync::{Mutex, PoisonError};
-use tauri::http::header::{HeaderValue, CONTENT_SECURITY_POLICY};
-use tauri::http::{Request, Response};
-
-/// What stands behind the plugin's id in its host on Windows. `*.localhost` never leaves this
-/// computer, and Tauri takes such a page for a foreign one.
-const HOST_END: &str = ".plugin.localhost";
-
-/// The probe's files, in this smoke on Windows; `None` for any other request or run.
-pub fn answer(req: &Request<Vec<u8>>, roots: Option<&PluginRoots>) -> Option<Response<Vec<u8>>> {
-    if !(cfg!(windows) && super::smoke::isolation()) {
-        return None;
-    }
-    probe_file(req, roots?)
-}
-
-/// `http://connect-plugin.<id>.plugin.localhost/__host/<file>`, which wry hands on as
-/// `connect-plugin://<id>.plugin.localhost/…`: the file of the bundled shim, with that page's
-/// origin in its policy. Never a file of a plugin or of a folder.
-fn probe_file(req: &Request<Vec<u8>>, roots: &PluginRoots) -> Option<Response<Vec<u8>>> {
-    let (host, path) = (req.uri().authority()?.as_str(), req.uri().path());
-    let id = host.strip_suffix(HOST_END)?;
-    let file = path.strip_prefix(&format!("/{HOST_DIR}/"))?;
-    if file.starts_with("plugin/") {
-        return None;
-    }
-    let asked = Request::builder()
-        .method(req.method())
-        .uri(format!("{SCHEME}://{id}{path}"))
-        .body(Vec::new())
-        .ok()?;
-    let mut res = serve(&asked, roots);
-    if res.status().is_success() {
-        let csp = frame_csp(&format!("http://{SCHEME}.{host}"));
-        res.headers_mut()
-            .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_str(&csp).ok()?);
-    }
-    Some(res)
-}
 
 /// What WebView2 told the main window since the smoke began to listen.
 #[derive(Clone, Default, Serialize)]
 pub struct Seen {
     /// The installed WebView2.
     version: Option<String>,
-    /// Whether it can hand Connect the requests of frames of other sites (`ICoreWebView2_22`).
-    covers_frames: bool,
-    /// The addresses frames were about to open (`FrameNavigationStarting`).
+    /// The address by which Connect asks the browser whether it has a network.
+    address: String,
+    /// The addresses frames were about to open (`FrameNavigationStarting`), refused ones too.
     frames: Vec<String>,
     /// Who sent the messages that reached the window's own handler, and the address WebView2 gives
     /// for the sender.
@@ -63,28 +21,89 @@ pub struct Seen {
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-/// Starts listening on the first call; every call tells what was seen so far. Only during the
-/// isolation smoke.
+fn during_the_smoke() -> CmdResult<()> {
+    if cfg!(windows) && super::smoke::isolation() {
+        return Ok(());
+    }
+    Err(InstallerError::Other(
+        "No isolation smoke is running on Windows.".into(),
+    ))
+}
+
+/// Starts listening on the first call; every call tells what was seen so far.
 #[tauri::command(async)]
 pub fn smoke_webview2(webview: tauri::Webview) -> CmdResult<Seen> {
-    if !super::smoke::isolation() {
-        return Err(crate::error::InstallerError::Other(
-            "No isolation smoke is running.".into(),
-        ));
-    }
+    during_the_smoke()?;
     let seen = || SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     if seen().is_none() {
         *seen() = Some(Seen {
             version: tauri::webview_version().ok(),
+            #[cfg(windows)]
+            address: crate::frame_webview2::ADDRESS.into(),
             ..Seen::default()
         });
         #[cfg(windows)]
-        listen(&webview)?;
+        on_the_page(&webview, |core, tell| {
+            let _ = tell.send(listen(&core).map(|()| Default::default()));
+        })?;
         #[cfg(not(windows))]
         let _ = webview;
     }
     let seen = seen().clone().unwrap_or_default();
     Ok(seen)
+}
+
+/// Whether a message of a frame's has reached the window's own handler, where Tauri takes calls.
+pub fn heard_a_frame() -> bool {
+    let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.as_ref()
+        .is_some_and(|seen| from_a_frame(&seen.messages))
+}
+
+fn from_a_frame(messages: &[String]) -> bool {
+    messages.iter().any(|m| !m.starts_with("main "))
+}
+
+/// Presses the mouse in the window or has the browser load an address, by the protocol of its
+/// developer tools: what no page can do by itself.
+#[tauri::command(async)]
+pub fn smoke_devtools(
+    webview: tauri::Webview,
+    method: String,
+    params: serde_json::Value,
+) -> CmdResult<serde_json::Value> {
+    during_the_smoke()?;
+    #[cfg(windows)]
+    return on_the_page(&webview, move |core, tell| {
+        let then = tell.clone();
+        let asked = crate::frame_webview2::devtools(&core, &method, &params, move |answer| {
+            let _ = then.send(answer);
+        });
+        if let Err(e) = asked {
+            let _ = tell.send(Err(e.to_string()));
+        }
+    });
+    #[cfg(not(windows))]
+    {
+        let _ = (webview, method);
+        Ok(params)
+    }
+}
+
+/// Opens the meeting popup beside the main window, whose browser it shares, and takes it away
+/// again. WebView2 refuses a window whose arguments aren't the other's.
+#[tauri::command(async)]
+pub fn smoke_popup(app: tauri::AppHandle) -> CmdResult<()> {
+    use crate::workspace::meeting_alert::{open_window, LABEL};
+    use tauri::Manager;
+    during_the_smoke()?;
+    open_window(&app).map_err(|e| InstallerError::Other(e.to_string()))?;
+    // Said once its page has begun to load (`frame_webview2::check`).
+    let opened = crate::frame_network::closed(LABEL);
+    if let Some(popup) = app.get_webview_window(LABEL) {
+        let _ = popup.destroy();
+    }
+    opened.map_err(|why| InstallerError::Other(why.into()))
 }
 
 /// The sender named by a message of the probe's: the word after `PLUGIN_SMOKE_MESSAGE`. Nothing
@@ -97,59 +116,28 @@ fn sender(message: &str) -> Option<&str> {
 }
 
 #[cfg(windows)]
-fn listen(webview: &tauri::Webview) -> CmdResult<()> {
-    use crate::error::InstallerError;
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_22;
-    use webview2_com::{
-        take_pwstr, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
-    };
-    use windows::core::{Interface, PWSTR};
+type Told = std::result::Result<serde_json::Value, String>;
 
-    fn note(add: impl FnOnce(&mut Seen)) {
-        if let Some(seen) = SEEN.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            add(seen);
-        }
-    }
-
-    let (tell, told) = std::sync::mpsc::channel();
+/// Runs `ask` on the main thread with the webview's WebView2 and waits for what it tells.
+#[cfg(windows)]
+fn on_the_page(
+    webview: &tauri::Webview,
+    ask: impl FnOnce(
+            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+            std::sync::mpsc::Sender<Told>,
+        ) + Send
+        + 'static,
+) -> CmdResult<serde_json::Value> {
+    let (tell, told) = std::sync::mpsc::channel::<Told>();
     webview
         .with_webview(move |view| {
-            let listening = || -> windows::core::Result<()> {
-                let mut token = 0;
-                // SAFETY: on the main thread, with the live WebView2. The strings are WebView2's,
-                // handed over to be freed (`take_pwstr`).
-                unsafe {
-                    let core = view.controller().CoreWebView2()?;
-                    let covers = core.cast::<ICoreWebView2_22>().is_ok();
-                    note(|seen| seen.covers_frames = covers);
-                    core.add_FrameNavigationStarting(
-                        &NavigationStartingEventHandler::create(Box::new(|_, args| {
-                            let Some(args) = args else { return Ok(()) };
-                            let mut uri = PWSTR::null();
-                            args.Uri(&mut uri)?;
-                            let uri = take_pwstr(uri);
-                            note(|seen| seen.frames.push(uri));
-                            Ok(())
-                        })),
-                        &mut token,
-                    )?;
-                    core.add_WebMessageReceived(
-                        &WebMessageReceivedEventHandler::create(Box::new(|_, args| {
-                            let Some(args) = args else { return Ok(()) };
-                            let (mut text, mut from) = (PWSTR::null(), PWSTR::null());
-                            args.TryGetWebMessageAsString(&mut text)?;
-                            args.Source(&mut from)?;
-                            let (text, from) = (take_pwstr(text), take_pwstr(from));
-                            if let Some(sender) = sender(&text) {
-                                note(|seen| seen.messages.push(format!("{sender} from {from}")));
-                            }
-                            Ok(())
-                        })),
-                        &mut token,
-                    )
+            // SAFETY: on the main thread, with the live webview.
+            match unsafe { view.controller().CoreWebView2() } {
+                Ok(core) => ask(core, tell),
+                Err(e) => {
+                    let _ = tell.send(Err(e.to_string()));
                 }
-            };
-            let _ = tell.send(listening().map_err(|e| e.to_string()));
+            }
         })
         .map_err(|e| InstallerError::Other(e.to_string()))?;
     told.recv_timeout(std::time::Duration::from_secs(10))
@@ -157,53 +145,59 @@ fn listen(webview: &tauri::Webview) -> CmdResult<()> {
         .map_err(InstallerError::Other)
 }
 
+/// On the main thread.
+#[cfg(windows)]
+fn listen(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+) -> std::result::Result<(), String> {
+    use webview2_com::{
+        take_pwstr, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
+    };
+    use windows::core::PWSTR;
+
+    fn note(add: impl FnOnce(&mut Seen)) {
+        if let Some(seen) = SEEN.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            add(seen);
+        }
+    }
+
+    let navigating = NavigationStartingEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut uri = PWSTR::null();
+        // SAFETY: the event's own arguments; the string is handed over to be freed.
+        let uri = unsafe {
+            args.Uri(&mut uri)?;
+            take_pwstr(uri)
+        };
+        note(|seen| seen.frames.push(uri));
+        Ok(())
+    }));
+    let received = WebMessageReceivedEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut text, mut from) = (PWSTR::null(), PWSTR::null());
+        // SAFETY: as above.
+        let (text, from) = unsafe {
+            args.TryGetWebMessageAsString(&mut text)?;
+            args.Source(&mut from)?;
+            (take_pwstr(text), take_pwstr(from))
+        };
+        if let Some(sender) = sender(&text) {
+            note(|seen| seen.messages.push(format!("{sender} from {from}")));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: on the main thread, with the live webview.
+    unsafe {
+        core.add_FrameNavigationStarting(&navigating, &mut token)
+            .and_then(|()| core.add_WebMessageReceived(&received, &mut token))
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn roots() -> PluginRoots {
-        PluginRoots {
-            installed: "/nowhere".into(),
-            host_file: Box::new(|rel| (rel == "frame.html").then(|| b"<!doctype html>".to_vec())),
-            active_version: Box::new(|_| Some("1.0.0".into())),
-            granted_roots: Box::new(|_| None),
-        }
-    }
-
-    #[test]
-    fn only_the_probes_files_are_served_with_their_own_origin_in_the_policy() {
-        let ask = |uri: &str| {
-            let req = Request::get(uri).body(Vec::new()).unwrap();
-            probe_file(&req, &roots())
-        };
-        let page =
-            ask("connect-plugin://isolation-probe.plugin.localhost/__host/frame.html?probe=1")
-                .unwrap();
-        assert_eq!(page.status(), 200);
-        assert_eq!(
-            page.headers()[CONTENT_SECURITY_POLICY],
-            frame_csp("http://connect-plugin.isolation-probe.plugin.localhost").as_str()
-        );
-        let missing = ask("connect-plugin://isolation-probe.plugin.localhost/__host/no.js");
-        assert_eq!(missing.unwrap().status(), 404);
-        // Left to the scheme's own answer, which is a refusal off macOS.
-        for other in [
-            "connect-plugin://isolation-probe/__host/frame.html",
-            "connect-plugin://isolation-probe.plugin.localhost/client.js",
-            "connect-plugin://hello.plugin.localhost/__host/plugin/hello/folder/x/y.png",
-            "connect-plugin://isolation-probe.plugin.localhost.test/__host/frame.html",
-            "connect-plugin://isolation-probe.plugin.localhost:81/__host/frame.html",
-        ] {
-            assert!(ask(other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    fn nothing_is_served_outside_the_smoke() {
-        let uri = "connect-plugin://isolation-probe.plugin.localhost/__host/frame.html";
-        let req = Request::get(uri).body(Vec::new()).unwrap();
-        assert!(answer(&req, Some(&roots())).is_none());
-    }
 
     #[test]
     fn of_a_message_only_its_sender_is_kept() {
@@ -213,5 +207,20 @@ mod tests {
             Some("call")
         );
         assert_eq!(sender(r#"{"cmd":"storage_status"}"#), None);
+    }
+
+    #[test]
+    fn a_message_is_a_frames_unless_the_window_sent_it() {
+        let from = |senders: &[&str]| {
+            let messages = senders
+                .iter()
+                .map(|s| format!("{s} from http://x.localhost/"));
+            from_a_frame(&messages.collect::<Vec<_>>())
+        };
+        assert!(!from(&[]));
+        assert!(!from(&["main", "main"]));
+        for frame in ["frame", "nested", "srcdoc", "call"] {
+            assert!(from(&["main", frame]), "{frame}");
+        }
     }
 }

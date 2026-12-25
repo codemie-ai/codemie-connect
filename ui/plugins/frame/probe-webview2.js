@@ -1,7 +1,6 @@
 // Isolation probe on Windows (smoke only, CODEMIE_PLUGIN_SMOKE=isolation): what a plugin's frame,
-// and a frame inside it, would have in WebView2. Plugin pages don't open there; these are the
-// facts for opening them, and none of them is a gate yet. The main window uses the same helpers as
-// a control (ui/plugins/webview2-facts.js).
+// and a frame inside it, has in WebView2, and the ways out that only WebView2 leaves to try. The
+// main window uses the same helpers as a control (ui/plugins/webview2-facts.js).
 
 // A message with this word and its sender's name is noted when it reaches the window's own handler
 // (src-tauri/src/commands/smoke_webview2.rs).
@@ -56,9 +55,22 @@ function srcdoc() {
 
 const late = value => new Promise(resolve => setTimeout(resolve, WAIT_MS, value));
 
+/** A link over the whole of `el`, for a real press of the mouse; `pressed` hears that it came. */
+export function linkToPress(port, el, pressed) {
+  const link = Object.assign(el.ownerDocument.createElement('a'), { href: `https://127.0.0.1:${port}/`, target: '_blank', textContent: 'press' });
+  link.style.cssText = 'position:fixed;inset:0;background:#fff';
+  link.addEventListener('click', pressed);
+  el.append(link);
+  return link;
+}
+
 /** Takes this frame to the smoke's listener: `frame` or `nested`. With `inside`, opens the frame in
- *  this one that does it as `nested`. */
+ *  this one that does it as `nested`; with `press`, shows a link to press instead. */
 export function leave(place, ports) {
+  if (place === 'press') {
+    linkToPress(ports.frame.click, document.body, () => parent.postMessage({ kind: 'connect-plugin-pressed' }, '*'));
+    return;
+  }
   if (place !== 'inside') {
     location.href = `http://127.0.0.1:${ports[place].move}/`;
     return;

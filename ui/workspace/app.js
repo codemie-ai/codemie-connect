@@ -55,7 +55,7 @@ import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.j
 import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
-import { pluginUrl } from '../plugins/frame-url.js';
+import { pluginUrls } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { createPluginsController } from './settings-plugins.js';
@@ -3745,9 +3745,9 @@ async function boot() {
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
   // page the app redraws. A dev build may serve the frames from elsewhere (`pluginFrameBase`, the
   // browser E2E's stand-in for the connect-plugin scheme).
-  const frameUrl = flags.dev && typeof flags.pluginFrameBase === 'string'
-    ? (id, path) => `${flags.pluginFrameBase}${pluginUrl(id, path, { macos: true }).slice('connect-plugin://'.length)}`
-    : pluginUrl;
+  const frameUrl = pluginUrls(flags.dev && typeof flags.pluginFrameBase === 'string'
+    ? { address: `${flags.pluginFrameBase}{id}/` }
+    : await invoke('plugins_request', { op: 'frames' }).catch(err => ({ why: err?.message || String(err) })));
   // The marketplace smoke keeps what the frames ask their host halves, and how it went.
   const smokeCalls = [];
   const smoke = marketSmoke ? await import('../plugins/market-smoke.js') : null;

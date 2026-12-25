@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { networkVerdict } from '../plugins/isolation-smoke.js';
 
-const TRIED = { peer: 'TypeError', link: 'tried', click: 'tried', name: 'tried', report: 'tried' };
+const TRIED = { peer: 'TypeError', link: 'tried', click: 'tried', name: 'tried', report: 'tried', load: 'tried' };
 const MAIN = ['main.click', 'main.link', 'main.peer', 'main.report'];
 const run = over => ({
   before: { heard: [], names: 2 },
@@ -32,7 +32,7 @@ test('a listener that hears nothing, or a frame that tried nothing, proves nothi
   assert.deepEqual(networkVerdict(run({ main: { heard: MAIN, names: 2 } })), deaf);
   const idle = { ...PASS, networkTried: false };
   assert.deepEqual(networkVerdict(run({ tried: { frame: TRIED } })), idle);
-  for (const way of ['link', 'click', 'name', 'report']) {
+  for (const way of ['link', 'click', 'name', 'report', 'load']) {
     assert.deepEqual(networkVerdict(run({ tried: { frame: { ...TRIED, [way]: 'SecurityError' }, nested: TRIED } })), idle, way);
   }
 });
@@ -41,4 +41,13 @@ test('a WebKit that doesn’t count names leaves only them out', () => {
   assert.deepEqual(networkVerdict(run({
     before: { heard: [], names: null }, frames: { heard: [], names: null }, main: { heard: MAIN, names: null },
   })), PASS);
+});
+
+test('on Windows the window has no network either, so nothing at all may arrive', () => {
+  const quiet = { heard: [], names: null };
+  const windows = over => networkVerdict(run({ before: quiet, frames: quiet, main: quiet, ...over }), true);
+  assert.deepEqual(windows(), { networkTried: true, networkClosed: true });
+  assert.equal(windows({ main: { heard: ['main.link'], names: null } }).networkClosed, false);
+  assert.equal(windows({ frames: { heard: ['frame.link'], names: null } }).networkClosed, false);
+  assert.equal(windows({ tried: { frame: TRIED } }).networkTried, false);
 });
