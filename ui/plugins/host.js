@@ -19,8 +19,10 @@
 // - A meeting's page draws what a plugin's `call.*` slots say as text only (`callSlots`), never its
 //   HTML; a frame whose page isn't on screen comes over the window only while it shows a sheet.
 // - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
-//   opened on its own doesn't count. A call's first dialog opens only while that is still so. The
-//   dialogs and tokens stay here (codemie.js).
+//   opened on its own doesn't count. A call's first dialog opens only while the user is still on
+//   the page the call came from. The dialogs and tokens stay here (codemie.js).
+// - On screen is what the user can see: not a card that is scrolled out of view, nor a page the
+//   window has no place for.
 import { V, checkFromFrame, checkFromWindow, errorOf } from './frame/messages.js';
 import { createCodemieBridge } from './codemie.js';
 
@@ -337,7 +339,10 @@ export function createPluginHost({
   function ask(rec, m) {
     if (m.method === 'command') return invoke('plugin_call', { id: rec.id, command: m.command, args: m.args ?? null, ...(m.files ? { files: m.files } : {}) });
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);
-    if (m.method === 'codemie') return codemie.call(rec, m.op, m.args, () => rec.shown || rec.sheetAsked);
+    if (m.method === 'codemie') {
+      const isThere = () => rec.shown || rec.sheetAsked;
+      return codemie.call(rec, m.op, m.args, () => isSeen(rec) && isThere(), isThere);
+    }
     if (!onScreen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
     if (m.method === 'skill') return skill(rec, m);
     if (m.method === 'session') {
@@ -375,11 +380,14 @@ export function createPluginHost({
     if (rec.port === port) port.postMessage(sent);
   }
 
+  /** Whether `place()` found something of the frame in sight. */
+  const isSeen = rec => !!rec.el && !rec.el.hidden;
   /** The frame on screen: its page, or its sheet over the window. */
-  const onScreen = rec => rec.shown || rec.sheet;
-  /** The frame on screen, or one whose palette entry or ⋯ item the window ran just now, may lead
-   *  the window. */
-  const mayLead = rec => onScreen(rec) || now() - rec.paletteAt < PALETTE_GRACE_MS;
+  const onScreen = rec => isSeen(rec) && (rec.shown || rec.sheet);
+  /** The frame of the page the user is on, or one whose palette entry or ⋯ item the window ran just
+   *  now, may lead the window and say something. It needn't be in sight: a card scrolled away says
+   *  how something ended, and a page that is no more leads to another. */
+  const mayLead = rec => rec.shown || rec.sheet || now() - rec.paletteAt < PALETTE_GRACE_MS;
 
   function event(rec, m) {
     switch (m.type) {
@@ -531,7 +539,7 @@ export function createPluginHost({
           left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.max(1, Math.round(r.height))}px`,
           clipPath: inset.some(Boolean) ? `inset(${inset.map(n => `${n}px`).join(' ')})` : '',
         });
-        el.hidden = r.width < 1 || (!card && r.height < 1) || (inset[0] + inset[2] >= r.height && r.height >= 1);
+        el.hidden = r.width < 1 || (!card && r.height < 1) || (inset[0] + inset[2] >= r.height && r.height >= 1) || inset[1] + inset[3] >= r.width;
       }
     } finally {
       placing = false;
@@ -573,7 +581,7 @@ export function createPluginHost({
    *  `onFileDrop`. Any other frame gets none. */
   function dropFiles(id, files) {
     const rec = frames.get(id);
-    if (!rec?.shown || target?.view !== 'activity' || !Array.isArray(files) || !files.length) return false;
+    if (!rec?.shown || !isSeen(rec) || target?.view !== 'activity' || !Array.isArray(files) || !files.length) return false;
     send(rec, { kind: 'event', type: 'files', files: files.map(f => ({ file: String(f.file), name: String(f.name), size: Number(f.size) || 0 })) });
     return true;
   }

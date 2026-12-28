@@ -39,8 +39,9 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
     return frames.get(rec);
   };
 
-  /** Runs `op` for the frame `rec`; `onScreen()` is what the window itself sees now. */
-  async function call(rec, op, args, onScreen) {
+  /** Runs `op` for the frame `rec`; `onScreen()` is what the window itself sees now, and `isThere()`
+   *  whether the user is still on the page the call came from. */
+  async function call(rec, op, args, onScreen, isThere = onScreen) {
     const frame = stateOf(rec);
     if (frame.calls >= MAX_CALLS) throw failure('limit', 'Too many CodeMie calls at once.');
     frame.calls++;
@@ -48,8 +49,9 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
     try {
       await start();
       let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen: onScreen() });
-      // Rust may have taken seconds: a user who left the page meanwhile is asked nothing over another one.
-      if (reply?.confirm && !onScreen()) return await refuse(rec.id, reply);
+      // Rust may have taken seconds: a user who left the page meanwhile is asked nothing over another
+      // one. One who only scrolled the button away still waits for the question.
+      if (reply?.confirm && !isThere()) return await refuse(rec.id, reply);
       if (reply?.confirm && now() - frame.cancelledAt < AGAIN_MS) return await refuse(rec.id, reply, failure('busy', 'Connect asks nothing right after you closed a question. Try again'));
       while (reply?.confirm) reply = await (signal.aborted ? refuse(rec.id, reply) : confirm(rec.id, reply.confirm, frame, signal));
       return reply?.value ?? null;

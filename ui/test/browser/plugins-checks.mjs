@@ -210,6 +210,8 @@ async function headerChecks({ open, check, assert, shot, theme, width, height })
           await page.evaluate(() => { localStorage.removeItem('codemie.recording.hint'); window.__refresh(); });
           await page.waitForSelector('.rec-hint');
           await onTop('.rec-hint, .rec-hint button', '.rec-hint', `${what}: the hint`, TERM);
+          // Nothing of the page is left beside it, so for the window the plugin isn't on screen.
+          assert(await page.locator(FRAME).evaluate(el => el.hidden), `${what}: the plugin’s page is on screen`);
         }
         await openRecord();
         await onTop('.rec-mic-panel, .rec-mic-panel button', '.rec-mic-panel', `${what}: the Record menu`, TERM);
@@ -730,6 +732,7 @@ const CARD_CLIENT = `export function apply(ctx) {
   const set = { helper: '', steps: 'summary' };
   let more = false;
   window.heard = [];
+  window.signOut = () => ctx.codemie.call('account.signOut').then(() => 'done', e => e.code);
   const pick = (key, label, options) => '<select data-key="' + key + '" aria-label="' + label + '">'
     + options.map(([v, text]) => '<option value="' + v + '"' + (set[key] === v ? ' selected' : '') + '>' + esc(text) + '</option>').join('') + '</select>';
   ctx.settings.add({
@@ -813,6 +816,28 @@ async function cardChecks({ open, check, assert, shot, armed, theme, framed, noO
       }
       assert(await at() === was, 'the card is as high as before');
     }
+    // Scrolled out of view, as above an open terminal, the card can ask for nothing. A question it
+    // asked before gets its answer.
+    await page.setViewportSize({ width: 1000, height: 480 });
+    await page.evaluate(facts => { window.__codemieAsk = { kind: 'sign_out', facts }; }, { ...ANSWERS.sign_out, plugin: 'Hello' });
+    // With an end of its own: a question nobody answers would hold up all checks.
+    const signOut = () => frame.locator('body').evaluate(() => Promise.race([window.signOut(), new Promise(resolve => { setTimeout(resolve, 5000, 'no answer'); })]));
+    const scrollAway = async away => {
+      await page.evaluate(away => { const el = document.querySelector('.ws-settings-panels'); el.scrollTop = away ? el.scrollHeight : 0; }, away);
+      await page.waitForTimeout(100);
+      assert(await page.locator(FRAME).evaluate(el => el.hidden) === away, `the card is ${away ? 'still in view' : 'out of view'}`);
+    };
+    await scrollAway(true);
+    assert(await signOut() === 'permission' && await page.locator(dialog).count() === 0, 'a card nobody sees signs out');
+    await scrollAway(false);
+    const out = signOut();
+    await page.waitForSelector(dialog);
+    await scrollAway(true);
+    await armed(page);
+    await page.click(submit);
+    assert(await out === 'done', 'an answer to the card’s question got lost');
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await scrollAway(false);
     await isOwn('.ws-settings-panels', 'page');
     const notify = page.locator('[data-action="plugin-setting-toggle"][data-key="notify"]');
     // The frame follows a scroll one animation frame later: until then a click could still hit it.

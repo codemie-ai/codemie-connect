@@ -1651,10 +1651,11 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     address_answer: d => { window.__pluginSaid.push(['address', clone(d)]); return null; },
     // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short (Rust's
     // own answer with these two calls), or what a check put into `__codemieAsk` (`{kind, facts}`); a
-    // look at more of it gives `__codemieLook`, after `__codemieWait` ms.
+    // look at more of it gives `__codemieLook`, after `__codemieWait` ms. As Rust does, it refuses a
+    // plugin that isn't on screen.
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
-    frame_codemie: () => ({ confirm: { token: 't-1', ...(window.__codemieAsk || { kind: 'tools', facts: {
+    frame_codemie: d => (!d.onScreen ? fail('permission', 'Hello can do this only while its page is open') : { confirm: { token: 't-1', ...(window.__codemieAsk || { kind: 'tools', facts: {
       ...pluginInit.codemieTools, plugin: 'Hello',
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
         .map(([tool, input, cut], call) => ({ ...pluginInit.codemieTools.calls[0], call, tool, input, cut })),

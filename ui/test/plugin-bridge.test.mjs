@@ -103,6 +103,15 @@ function shimOf(fw, extra = {}) {
   });
 }
 
+/** Where the window draws what a plugin shows: 600 × 120, with the area that scrolls it, 600 × 400.
+ *  `at` moves it in there, as a scroll does, and `size` changes it. */
+function slotInView() {
+  const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  const spot = { at: [0, 0], size: [600, 120], style: {} };
+  const clip = { getBoundingClientRect: () => rect(0, 0, 600, 400) };
+  return Object.assign(spot, { closest: () => clip, getBoundingClientRect: () => rect(...spot.at, ...spot.size) });
+}
+
 /** The window's bridge over a stand-in document whose iframes hand their messages to a shim. */
 function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   const calls = [];
@@ -133,7 +142,8 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
       frames.push(el);
       return el;
     },
-    querySelector: () => null,
+    slot: slotInView(),
+    querySelector: () => doc.slot,
   });
   const win = Object.assign(new EventTarget(), {
     setTimeout, clearTimeout, clearInterval, requestAnimationFrame: fn => setTimeout(fn, 0),
@@ -1010,6 +1020,40 @@ test('reveal_and_dropped_files_reach_only_the_page_on_screen', async () => {
   assert.equal(w.host.dropFiles('hello', [{ file: 'h2', name: 'b', size: 1 }]), false);
 });
 
+test('what_a_frame_does_on_a_click_there_it_does_only_where_somebody_could_click', async () => {
+  const w = await helloLoaded();
+  const { ctx } = w.shim;
+  const event = more => w.shim.state.port.postMessage({ v: V, id: 0, kind: 'event', ...more });
+  /** What came of a try at each: a link, the clipboard, the Finder, a skill, a session, dropped files. */
+  const tries = async () => {
+    const [opens, copies, calls] = [w.events.opens.length, w.events.copies.length, w.calls.length];
+    event({ type: 'open', url: 'https://example.com/' });
+    event({ type: 'copy', text: 'x' });
+    const refused = [];
+    for (const ask of [() => ctx.system.reveal('/v', 'a.md'), () => ctx.claude.installSkill('twin-me', 'x')]) await ask().catch(e => refused.push(e.code));
+    await ctx.claude.session({ folder: '/v' });
+    await settle(30);
+    return {
+      links: w.events.opens.length - opens, copies: w.events.copies.length - copies, refused,
+      asked: w.calls.slice(calls).map(([, a]) => a.op), files: w.host.dropFiles('hello', [{ file: 'h1', name: 'a.pdf', size: 3 }]),
+    };
+  };
+  w.host.show({ id: 'hello', view: 'activity', activity: 'home', route: '' });
+  await settle(20);
+  assert.deepEqual(await tries(), { links: 1, copies: 1, refused: ['cancelled'], asked: ['frame_reveal', 'frame_skill_check', 'frame_session'], files: true });
+  w.doc.slot.at = [0, 400];
+  w.host.place();
+  w.events.notices.length = 0;
+  assert.deepEqual(await tries(), { links: 0, copies: 0, refused: ['permission', 'permission'], asked: [], files: false });
+  assert.deepEqual(w.events.notices, ['Only the page on screen can do that.']);
+  // The user is on its page all the same: it says how something ended, and leads from one of its pages to another.
+  ctx.ui.notice('Signed out.');
+  ctx.go('home', { replace: true });
+  await settle(30);
+  assert.equal(w.events.notices.at(-1), 'Signed out.');
+  assert.deepEqual(w.events.go, ['#/p/hello/home']);
+});
+
 test('files_handed_to_the_page_go_with_a_call_by_their_ids', async () => {
   const w = await helloLoaded();
   await w.shim.ctx.call('source_add', { kind: 'files' }, { files: [{ file: 'h1', name: 'a.pdf', size: 1 }, 'h2'] });
@@ -1413,6 +1457,44 @@ test('a_codemie_call_goes_out_with_the_frames_id_and_whether_it_is_on_screen', a
   assert.equal(await w.shim.ctx.codemie.call('account.get'), false);
 });
 
+test('a_frame_that_nobody_sees_is_not_on_screen_for_codemie', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  const { slot } = w.doc;
+  const onScreen = () => w.shim.ctx.codemie.call('account.get');
+  for (const what of [{ view: 'card' }, { view: 'section', section: 'main' }, { view: 'activity', activity: 'hello', route: '' }]) {
+    w.host.show({ id: 'hello', ...what });
+    assert.equal(await onScreen(), true, `${what.view}: at once`);
+    // Scrolled by the user, the frame follows with the next picture.
+    for (const [at, seen] of [[[0, -119], true], [[0, -120], false], [[0, 399], true], [[0, 400], false], [[-600, 0], false], [[600, 0], false], [[599, 0], true], [[0, 0], true]]) {
+      slot.at = at;
+      w.doc.dispatchEvent(new Event('scroll'));
+      await settle(20);
+      assert.equal(await onScreen(), seen, `${what.view}: at ${at}`);
+    }
+    // The window draws no place for it, and draws one again.
+    w.doc.slot = null;
+    w.host.place();
+    assert.equal(await onScreen(), false, `${what.view}: no place`);
+    w.doc.slot = slot;
+    w.host.place();
+    assert.equal(await onScreen(), true, `${what.view}: drawn again`);
+  }
+  // The terminal takes the whole page.
+  slot.size = [600, 0];
+  w.host.place();
+  assert.equal(await onScreen(), false);
+  slot.size = [600, 120];
+  w.host.place();
+  assert.equal(await onScreen(), true);
+  // A sheet the user asked for lies over the window, wherever the plugin's card is.
+  slot.at = [0, 400];
+  w.host.show(null);
+  w.host.runPalette('hello', 0);
+  w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' });
+  await settle(20);
+  assert.equal(await onScreen(), true);
+});
+
 test('a_sheet_counts_for_codemie_only_when_the_user_asked_for_it', async () => {
   const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
   const onScreen = () => w.shim.ctx.codemie.call('account.get');
@@ -1495,7 +1577,7 @@ async function codemieAsking() {
       if (data.choice === null) throw { code: 'cancelled', message: 'Cancelled' };
       return { value: 'done' };
     },
-    codemieDialogs: { open: async kind => { opened.push(kind); return true; } },
+    codemieDialogs: { open: async kind => { opened.push(kind); await w.answering?.(); return true; } },
   });
   const page = () => w.host.show({ id: 'hello', view: 'activity', activity: 'hello' });
   /** Runs `meanwhile` between the call and Rust's question, and gives what the frame heard. */
@@ -1525,6 +1607,28 @@ test('a_codemie_question_that_comes_after_its_page_was_left_is_a_no', async () =
   assert.deepEqual(await w.ask('within', () => w.host.show({ id: 'hello', view: 'section', section: 'main' })), { value: 'done' });
   assert.deepEqual(await w.ask('back', () => { w.host.show(null); w.page(); }), { value: 'done' });
   assert.deepEqual(w.opened, ['stayed', 'within', 'back']);
+});
+
+test('a_codemie_question_from_a_card_that_was_scrolled_away_meanwhile_is_asked_and_answered', async () => {
+  const w = await codemieAsking();
+  w.host.show({ id: 'hello', view: 'card' });
+  const scroll = y => async () => {
+    w.doc.slot.at = [0, y];
+    w.doc.dispatchEvent(new Event('scroll'));
+    await settle(20);
+    assert.equal(w.frames[0].hidden, y === 400);
+  };
+  // Sign out was pressed there: the user is still on that page, and waits for the question.
+  assert.deepEqual(await w.ask('before', scroll(400)), { value: 'done' });
+  await scroll(0)();
+  // While Connect's dialog is open.
+  w.answering = scroll(400);
+  assert.deepEqual(await w.ask('while'), { value: 'done' });
+  assert.deepEqual(w.answers(), [['t-before', true], ['t-while', true]]);
+  // Scrolled away and then left.
+  await scroll(0)();
+  assert.deepEqual(await w.ask('left', async () => { await scroll(400)(); w.host.show(null); }), { code: 'cancelled' });
+  assert.deepEqual(w.opened, ['before', 'while']);
 });
 
 test('a_codemie_question_of_a_sheet_the_user_asked_for_needs_that_sheet', async () => {
