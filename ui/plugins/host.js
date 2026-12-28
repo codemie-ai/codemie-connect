@@ -522,7 +522,8 @@ export function createPluginHost({
         // section that shows its settings as Connect's fields, which sit above or below it.
         const card = target?.view === 'card' || target?.view === 'thread-profile' || (target?.view === 'section'
           && rec.contrib.sections.some(x => x.id === target.section && x.settings?.length));
-        if (card) slot.style.height = `${Math.max(rec.height, 1)}px`;
+        // A page's slot has its own height again: it may have been drawn while a card was still shown.
+        slot.style.height = card ? `${Math.max(rec.height, 1)}px` : '';
         const r = slot.getBoundingClientRect();
         const clip = (slot.closest('[data-plugin-clip]') || slot).getBoundingClientRect();
         const inset = [clip.top - r.top, r.right - clip.right, r.bottom - clip.bottom, clip.left - r.left].map(n => Math.max(0, Math.round(n)));

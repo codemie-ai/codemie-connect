@@ -424,6 +424,14 @@ export async function pluginChecks({ open, check, assert, shot, quiet, armed }) 
       await settle(page);
       await shot(page, `plugins-${tag}-installed`);
 
+      // A page opened from the card is as high as the window lets it be, not as the card was.
+      await page.evaluate(() => { location.hash = '#/p/hello/home'; });
+      await page.waitForSelector('.ws-plugin-page[data-plugin-slot="hello"]');
+      await settle(page);
+      await framed(page);
+      const [high, room] = await page.evaluate(() => ['.ws-plugin-page', '#workspace-page'].map(sel => document.querySelector(sel).getBoundingClientRect().height));
+      assert(room > 300 && Math.abs(high - room) <= 1, `the page is ${high}px high in ${room}px`);
+
       // Today: a plugin widget added in Customize, its data as text; From plugins with the
       // held message, never sent.
       await page.click('.ws-nav button[data-route=today]');
