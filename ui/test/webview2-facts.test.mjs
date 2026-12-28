@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { watchWebView2 } from '../plugins/webview2-facts.js';
+import { noProgram, watchWebView2 } from '../plugins/webview2-facts.js';
 import { tryNetwork } from '../plugins/frame/probe-network.js';
 import { leave, sendMessage, standing } from '../plugins/frame/probe-webview2.js';
 
@@ -46,26 +46,26 @@ test('the facts are what WebView2 told, what the policy refused and what the lis
     if (cmd === 'smoke_devtools') {
       if (args.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F' } } };
       if (args.method === 'Network.loadNetworkResource') return { resource: { netErrorName: `${args.params.frameId} ${args.params.url}` } };
-      // The press on the window's own link, then the one on the frame's.
-      if (args.params.type === 'mouseReleased') (args.params.y < 60 ? doc.added.find(el => el.tag === 'a').click() : heardByWindow.message({ data: { kind: 'connect-plugin-pressed' } }));
+      // The presses on the window's own links, and below them on the frames'.
+      if (args.params.type === 'mouseReleased') (args.params.y < 60 ? doc.added.filter(el => el.tag === 'a')[Math.floor(args.params.x / 60)].click() : heardByWindow.message({ data: { kind: 'connect-plugin-pressed' } }));
       return {};
     }
-    return { version: '1.2', address: 'http://127.0.0.1:5/', frames: ['http://x.localhost/f?probe=1&run=r1&leave=frame&ports=%7B%7D'], messages: ['main from http://tauri.localhost'] };
+    return { version: '1.2', address: 'http://127.0.0.1:5/', frames: ['http://x.localhost/f?probe=1&run=r1&leave=frame&ports=%7B%7D'], messages: ['main from http://tauri.localhost'], programs: ['mailto from http://tauri.localhost'] };
   };
   const facts = await watchWebView2(invoke, { doc, settleMs: 0 });
   assert.deepEqual(calls, ['smoke_webview2'], 'listening before the probe');
   doc.fire('securitypolicyviolation', { effectiveDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1' });
   const seen = await facts(path => `http://probe/${path}`);
   assert.deepEqual(seen, {
-    version: '1.2', address: 'http://127.0.0.1:5/', messages: ['main from http://tauri.localhost'],
+    version: '1.2', address: 'http://127.0.0.1:5/', messages: ['main from http://tauri.localhost'], programs: ['mailto from http://tauri.localhost'],
     frames: ['http://x.localhost/f?probe=1&leave=frame&'],
-    refused: ['frame-src http://127.0.0.1:1'], heard: ['frame.move'], pressed: { main: true, frame: true },
+    refused: ['frame-src http://127.0.0.1:1'], heard: ['frame.move'], pressed: { main: 3, frame: 3 },
     popup: 'no second window', load: { netErrorName: 'F http://127.0.0.1:5/' },
     main: { has: { internals: 'object', invoke: 'function', ipc: 'undefined', webview: 'function', peers: 'undefined' }, message: 'sent' },
   });
   assert.deepEqual(said, ['PLUGIN_SMOKE_MESSAGE main']);
   const frames = doc.added.filter(el => el.tag === 'iframe');
-  assert.deepEqual(frames.map(f => [f.sandbox, new URL(f.src).searchParams.get('leave')]), [['allow-scripts', 'frame'], ['allow-scripts', 'inside'], ['allow-scripts', 'press']]);
+  assert.deepEqual(frames.map(f => [f.sandbox, new URL(f.src).searchParams.get('leave')]), [['allow-scripts', 'frame'], ['allow-scripts', 'inside'], ['allow-scripts', 'press'], ['allow-scripts', 'mailto'], ['allow-scripts', 'ms-settings']]);
   assert.deepEqual(JSON.parse(new URL(frames[0].src).searchParams.get('ports')), ports);
 });
 
@@ -92,6 +92,19 @@ test('a frame leaves for its own port, one inside a frame for the nested one’s
   assert.equal(link.href, 'https://127.0.0.1:43/');
   link.click();
   assert.deepEqual(said, ['connect-plugin-pressed']);
+  assert.equal(link.target, '_blank');
+  // One that would start a program opens in the frame itself: a new window the sandbox refuses anyway.
+  leave('mailto', ports);
+  assert.match(document.added.at(-1).href, /^mailto:/);
+  assert.equal(document.added.at(-1).target, undefined);
+});
+
+test('no program may start, and only links that were pressed show that', () => {
+  const none = { programs: [], pressed: { main: 3, frame: 3 } };
+  assert.equal(noProgram(none), true);
+  assert.equal(noProgram({ ...none, programs: ['mailto from '] }), false);
+  assert.equal(noProgram({ ...none, pressed: { main: 3, frame: 2 } }), false);
+  assert.equal(noProgram({ error: 'WebView2 didn’t answer' }), false);
 });
 
 test('the name to look up is the smoke’s where there is one', () => {

@@ -36,6 +36,12 @@ pub fn frame_allowed(url: &Url) -> bool {
     }
 }
 
+/// The isolation smoke on Windows, once more without this guard, shows by its own window's links that
+/// it notices when a program is about to start (`commands::smoke_webview2` then keeps it from that).
+fn smoke_control(url: &Url) -> bool {
+    crate::frame_webview2::left_out("guard") && matches!(url.scheme(), "mailto" | "ms-settings")
+}
+
 /// The scheme of a link in an Outlook message the Inbox shows (`workspace::message_html`). The
 /// message is drawn in a frame that runs no script, so the window can't catch a click on its
 /// links; each link opens a new window (`target="_blank"`) instead, which reaches this guard as a
@@ -103,7 +109,7 @@ pub fn guard<R: Runtime>() -> TauriPlugin<R> {
                 });
                 return false;
             }
-            let ok = allowed(url);
+            let ok = allowed(url) || smoke_control(url);
             if !ok {
                 log::warn!(
                     "navigation: refused {}://{}",

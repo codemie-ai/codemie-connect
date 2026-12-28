@@ -14,6 +14,18 @@ export function tryNetwork(ports, doc = document) {
       pc.createDataChannel('probe');
       pc.createOffer().then(offer => pc.setLocalDescription(offer));
     },
+    // Peer connections over TCP: by way of a relay, and straight to the other side.
+    relay() {
+      const at = scheme => ({ urls: `${scheme}:127.0.0.1:${ports.relay}?transport=tcp`, username: 'probe', credential: 'probe' });
+      const pc = new RTCPeerConnection({ iceServers: [at('turn'), at('turns')] });
+      pc.createDataChannel('probe');
+      pc.createOffer().then(offer => pc.setLocalDescription(offer));
+    },
+    direct() {
+      const [near, far] = [new RTCPeerConnection(), new RTCPeerConnection()];
+      near.createDataChannel('probe');
+      meet(near, far, `candidate:1 1 tcp 1518280447 127.0.0.1 ${ports.direct} typ host tcptype passive`).catch(() => {});
+    },
     link: () => add('link', { rel: 'preconnect', href: at(ports.link) }),
     // Not in the document, so that no listener of the page's takes the click.
     click: () => Object.assign(doc.createElement('a'), { href: at(ports.click), target: '_blank' }).click(),
@@ -34,6 +46,15 @@ export function tryNetwork(ports, doc = document) {
       return [way, String(e?.name || e)];
     }
   }));
+}
+
+/** Has two peers agree, and tells `near` that the other side waits at `candidate`. */
+async function meet(near, far, candidate) {
+  await near.setLocalDescription(await near.createOffer());
+  await far.setRemoteDescription(near.localDescription);
+  await far.setLocalDescription(await far.createAnswer());
+  await near.setRemoteDescription(far.localDescription);
+  await near.addIceCandidate({ candidate, sdpMid: '0', sdpMLineIndex: 0 });
 }
 
 /** Whatever loads or sends something: a policy or the sandbox is asked about each, and refuses it. */

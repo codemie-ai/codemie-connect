@@ -17,6 +17,9 @@ pub struct Seen {
     /// Who sent the messages that reached the window's own handler, and the address WebView2 gives
     /// for the sender.
     messages: Vec<String>,
+    /// The programs WebView2 was about to start for a link, by the link's scheme, and the origin of
+    /// the page it was in (`LaunchingExternalUriScheme`). The smoke lets none start.
+    programs: Vec<String>,
 }
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
@@ -213,10 +216,12 @@ fn on_the_page(
 fn listen(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
 ) -> std::result::Result<(), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_18;
     use webview2_com::{
-        take_pwstr, NavigationStartingEventHandler, WebMessageReceivedEventHandler,
+        take_pwstr, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
+        WebMessageReceivedEventHandler,
     };
-    use windows::core::PWSTR;
+    use windows::core::{Interface, PWSTR};
 
     fn note(add: impl FnOnce(&mut Seen)) {
         if let Some(seen) = SEEN.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
@@ -249,11 +254,27 @@ fn listen(
         }
         Ok(())
     }));
+    let launching = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut uri, mut from) = (PWSTR::null(), PWSTR::null());
+        // SAFETY: as above.
+        let (uri, from) = unsafe {
+            args.SetCancel(true)?;
+            args.Uri(&mut uri)?;
+            args.InitiatingOrigin(&mut from)?;
+            (take_pwstr(uri), take_pwstr(from))
+        };
+        let scheme = uri.split(':').next().unwrap_or_default().to_string();
+        note(|seen| seen.programs.push(format!("{scheme} from {from}")));
+        Ok(())
+    }));
     let mut token = 0;
     // SAFETY: on the main thread, with the live webview.
     unsafe {
         core.add_FrameNavigationStarting(&navigating, &mut token)
             .and_then(|()| core.add_WebMessageReceived(&received, &mut token))
+            .and_then(|()| core.cast::<ICoreWebView2_18>())
+            .and_then(|core| core.add_LaunchingExternalUriScheme(&launching, &mut token))
             .map_err(|e| e.to_string())
     }
 }

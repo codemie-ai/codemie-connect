@@ -4,7 +4,7 @@
 // On Windows webview2-facts.js adds what is WebView2's.
 import { pluginUrls } from './frame-url.js';
 import { tryNetwork } from './frame/probe-network.js';
-import { watchWebView2 } from './webview2-facts.js';
+import { noProgram, watchWebView2 } from './webview2-facts.js';
 
 const PROBE_ID = 'isolation-probe';
 const REPORT_TIMEOUT_MS = 30000;
@@ -31,6 +31,7 @@ export async function runIsolationSmoke(invoke, { runId, doc = document } = {}) 
     report.networkClosed = !!report.networkClosed && webview2.heard?.length === 0;
     report.documentsRefused = !!report.observed.nonShimDocumentRefused;
     report.popupOpens = webview2.popup === 'opened';
+    report.programsClosed = noProgram(webview2);
   }
   // Last, because it switches this page to Tauri's postMessage IPC for good.
   if (!report.error) report.observed.postMessageFallback = await postMessageFallback(invoke);
@@ -61,7 +62,7 @@ export function networkVerdict({ before, frames, main, tried }, windows = false)
   return {
     networkTried,
     networkClosed: main.heard.every(x => x.startsWith('main.')) && !frames.heard.length && frames.names === before.names,
-    networkHeard: ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
+    networkHeard: ['peer', 'relay', 'direct', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
   };
 }
 

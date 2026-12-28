@@ -55,9 +55,16 @@ function srcdoc() {
 
 const late = value => new Promise(resolve => setTimeout(resolve, WAIT_MS, value));
 
-/** A link over the whole of `el`, for a real press of the mouse; `pressed` hears that it came. */
-export function linkToPress(port, el, pressed) {
-  const link = Object.assign(el.ownerDocument.createElement('a'), { href: `https://127.0.0.1:${port}/`, target: '_blank', textContent: 'press' });
+/** Links that would start another program, which Windows has for each of these. */
+export const PROGRAMS = { mailto: 'mailto:probe@connect-smoke.localhost', 'ms-settings': 'ms-settings:about' };
+
+/** What there is to press for `ports`, a place's: a link to the smoke's listener, and to programs. */
+export const toPress = ports => ({ press: `https://127.0.0.1:${ports.click}/`, ...PROGRAMS });
+
+/** A link over the whole of `el`, for a real press of the mouse; `pressed` hears that it came. One to
+ *  a page asks for a new window, one to a program opens where it stands. */
+export function linkToPress(href, el, pressed) {
+  const link = Object.assign(el.ownerDocument.createElement('a'), { href, textContent: 'press' }, href.startsWith('https:') && { target: '_blank' });
   link.style.cssText = 'position:fixed;inset:0;background:#fff';
   link.addEventListener('click', pressed);
   el.append(link);
@@ -65,10 +72,11 @@ export function linkToPress(port, el, pressed) {
 }
 
 /** Takes this frame to the smoke's listener: `frame` or `nested`. With `inside`, opens the frame in
- *  this one that does it as `nested`; with `press`, shows a link to press instead. */
+ *  this one that does it as `nested`; with the name of a link (`toPress`), shows that instead. */
 export function leave(place, ports) {
-  if (place === 'press') {
-    linkToPress(ports.frame.click, document.body, () => parent.postMessage({ kind: 'connect-plugin-pressed' }, '*'));
+  const link = toPress(ports.frame)[place];
+  if (link) {
+    linkToPress(link, document.body, () => parent.postMessage({ kind: 'connect-plugin-pressed' }, '*'));
     return;
   }
   if (place !== 'inside') {

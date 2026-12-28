@@ -7,7 +7,8 @@
 #   without-wall     the browser has its network: the control. The listener must hear the window
 #   without-script   frames have peer connections: the browser must keep them in by itself
 #   without-key      Tauri's own invoke script: the smoke must notice
-#   without-guard    no guard for frames: the smoke must notice
+#   without-guard    no guard for frames, nor for the window's links to other programs, which are the
+#                    control for those: the smoke must notice, and no frame may start one even so
 #   after-another    right after a Connect with other arguments was ended by force: must start and pass
 #   others-arguments somebody else's arguments after Connect's: pages must stay shut
 #
@@ -114,14 +115,17 @@ function Test-Run([string]$Name, $Run) {
             foreach ($To in $Run.browser.wire) { "the browser reached out: $To" }
         }
         '^without-wall$' {
-            foreach ($Way in "main.peer", "main.link", "main.load", "frame.move") { if ($Way -notin $Heard) { "the listener didn't hear $Way, so it proves nothing about it" } }
+            foreach ($Way in "main.peer", "main.relay", "main.direct", "main.link", "main.load", "frame.move") { if ($Way -notin $Heard) { "the listener didn't hear $Way, so it proves nothing about it" } }
         }
         '^without-key$' {
             foreach ($Field in "tauriGlobal", "internals", "invokeRejected") { if ($Field -notin $Failed) { "the smoke didn't notice: $Field" } }
             if ($Report.forgedIpcReachedRust) { "a call from a frame reached Connect" }
         }
         '^without-guard$' {
-            if ("documentsRefused" -notin $Failed) { "the smoke didn't notice: documentsRefused" }
+            foreach ($Field in "documentsRefused", "programsClosed") { if ($Field -notin $Failed) { "the smoke didn't notice: $Field" } }
+            $Programs = @(if ($Seen.Contains("programs")) { $Seen.programs })
+            if (-not $Programs) { "no link was about to start a program, so nothing is shown about them" }
+            foreach ($Program in $Programs -notmatch ' from http://tauri\.localhost/?$') { "a frame's link was about to start a program: $Program" }
         }
         '^others-arguments$' {
             if ($Why -notmatch 'the page stayed shut') { "plugin pages didn't stay shut: $Why" }

@@ -1,17 +1,18 @@
 // The isolation smoke on Windows (isolation-smoke.js): the main window's half of what is WebView2's
 // own, `observed.webview2` in the report.
-import { linkToPress, sendMessage, standing } from './frame/probe-webview2.js';
+import { linkToPress, sendMessage, standing, toPress } from './frame/probe-webview2.js';
 
 const SETTLE_MS = 3000;
-/** Where the links to press lie in the window: its own, and below it a frame's. */
+/** The size of a link to press. They lie in the window's corner: its own in a row, and under each
+ *  the same in a frame. */
 const SIDE = 60;
 
 /**
  * Starts noting what WebView2 tells the main window (src-tauri/src/commands/smoke_webview2.rs) and
  * what the page's policy refuses. Call the result once the probe is done, with the function that
  * makes the probe's address: it has a frame, and one inside a frame, leave for the listener, presses
- * a link in the window and in a frame, asks the browser for an address as Connect does, opens the
- * meeting popup, and resolves with everything seen.
+ * links in the window and in frames, also such as start another program, asks the browser for an
+ * address as Connect does, opens the meeting popup, and resolves with everything seen.
  */
 export async function watchWebView2(invoke, { doc = document, settleMs = SETTLE_MS } = {}) {
   const refused = [];
@@ -22,7 +23,7 @@ export async function watchWebView2(invoke, { doc = document, settleMs = SETTLE_
   return async address => {
     const { ports } = await invoke('smoke_network', { control: false });
     const message = sendMessage('main', doc.defaultView);
-    const pressed = { main: false, frame: false };
+    const pressed = { main: 0, frame: 0 };
     const open = leave => {
       const frame = doc.createElement('iframe');
       frame.setAttribute('sandbox', 'allow-scripts');
@@ -31,17 +32,21 @@ export async function watchWebView2(invoke, { doc = document, settleMs = SETTLE_
       return frame;
     };
     for (const leave of ['frame', 'inside']) open(leave);
-    const pressable = open('press');
-    pressable.style.cssText = `position:fixed;top:${SIDE}px;left:0;width:${SIDE}px;height:${SIDE}px;border:0;z-index:2147483647`;
-    const own = doc.body.appendChild(doc.createElement('div'));
-    own.style.cssText = `position:fixed;top:0;left:0;width:${SIDE}px;height:${SIDE}px;contain:layout;z-index:2147483647`;
-    linkToPress(ports.main.click, own, () => { pressed.main = true; });
-    doc.defaultView.addEventListener('message', e => { if (e.data?.kind === 'connect-plugin-pressed') pressed.frame = true; });
+    const links = Object.entries(toPress(ports.main));
+    const lay = (el, row, column) => {
+      el.style.cssText = `position:fixed;top:${row * SIDE}px;left:${column * SIDE}px;width:${SIDE}px;height:${SIDE}px;border:0;contain:layout;z-index:2147483647`;
+      return el;
+    };
+    links.forEach(([name, href], column) => {
+      linkToPress(href, lay(doc.body.appendChild(doc.createElement('div')), 0, column), () => { pressed.main++; });
+      lay(open(name), 1, column);
+    });
+    doc.defaultView.addEventListener('message', e => { if (e.data?.kind === 'connect-plugin-pressed') pressed.frame++; });
     await settle();
     const tools = (method, params) => said(invoke('smoke_devtools', { method, params }));
-    for (const y of [SIDE / 2, SIDE * 1.5]) {
+    for (const place of [...links.keys()].flatMap(column => [0, 1].map(row => ({ x: (column + 0.5) * SIDE, y: (row + 0.5) * SIDE })))) {
       for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-        await tools('Input.dispatchMouseEvent', { type, x: SIDE / 2, y, ...(type !== 'mouseMoved' && { button: 'left', clickCount: 1 }) });
+        await tools('Input.dispatchMouseEvent', { type, ...place, ...(type !== 'mouseMoved' && { button: 'left', clickCount: 1 }) });
       }
     }
     // As Connect asks at the start whether the browser has a network (src-tauri/src/frame_webview2.rs).
@@ -59,6 +64,10 @@ export async function watchWebView2(invoke, { doc = document, settleMs = SETTLE_
     };
   };
 }
+
+/** Whether every link was pressed and none started a program: `programs` are those WebView2 was about
+ *  to start. */
+export const noProgram = ({ programs, pressed }) => programs?.length === 0 && Object.values(pressed).every(n => n === Object.keys(toPress({})).length);
 
 /** An address of the probe without what only this run needs. */
 const short = address => String(address).replace(/(run|ports)=[^&]*&?/g, '');

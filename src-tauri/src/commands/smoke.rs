@@ -191,8 +191,13 @@ const ISOLATION_GATE: [(&str, bool); 11] = [
 const HEARD: (&str, bool) = ("networkHeard", true);
 /// On Windows nothing arrives from the window either, whose browser has no network. That the
 /// listener hears is shown by another run (`scripts/plugin-frames-windows.ps1`). There WebView2,
-/// not WebKit, must keep frames on the shim page, and the popup must open beside the window.
-const ON_WINDOWS: [(&str, bool); 2] = [("documentsRefused", true), ("popupOpens", true)];
+/// not WebKit, must keep frames on the shim page and from starting another program, and the popup
+/// must open beside the window.
+const ON_WINDOWS: [(&str, bool); 3] = [
+    ("documentsRefused", true),
+    ("programsClosed", true),
+    ("popupOpens", true),
+];
 
 fn isolation_gate(windows: bool) -> Vec<(&'static str, bool)> {
     let own: &[_] = if windows { &ON_WINDOWS } else { &[HEARD] };
@@ -343,10 +348,16 @@ mod tests {
         let mut report = isolated();
         report["networkHeard"] = json!(false);
         report["documentsRefused"] = json!(true);
+        report["programsClosed"] = json!(true);
         report["popupOpens"] = json!(true);
         let verdict = |report: &Value| isolation_report(report.clone(), false, Some(&run()), true);
         assert_eq!(verdict(&report)["failed"], json!([]));
-        for field in ["documentsRefused", "popupOpens", "networkClosed"] {
+        for field in [
+            "documentsRefused",
+            "programsClosed",
+            "popupOpens",
+            "networkClosed",
+        ] {
             let mut report = report.clone();
             report[field] = json!(false);
             assert_eq!(verdict(&report)["failed"], json!([field]), "{field}");

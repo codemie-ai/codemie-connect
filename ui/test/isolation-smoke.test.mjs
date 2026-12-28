@@ -4,8 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { networkVerdict } from '../plugins/isolation-smoke.js';
 
-const TRIED = { peer: 'TypeError', link: 'tried', click: 'tried', name: 'tried', report: 'tried', load: 'tried' };
-const MAIN = ['main.click', 'main.link', 'main.peer', 'main.report'];
+const TRIED = { peer: 'TypeError', relay: 'TypeError', direct: 'TypeError', link: 'tried', click: 'tried', name: 'tried', report: 'tried', load: 'tried' };
+const MAIN = ['main.click', 'main.direct', 'main.link', 'main.peer', 'main.relay', 'main.report'];
 const run = over => ({
   before: { heard: [], names: 2 },
   frames: { heard: [], names: 2 },
