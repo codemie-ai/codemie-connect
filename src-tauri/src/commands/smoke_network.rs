@@ -138,7 +138,7 @@ fn names(webview: &tauri::Webview, control: bool) -> CmdResult<Option<usize>> {
         .map_err(InstallerError::Other)
 }
 
-/// Plugin frames open on macOS only, so there is nothing to ask elsewhere.
+/// Only WebKit counts them. On Windows the browser's own log tells (`scripts/plugin-frames-windows.ps1`).
 #[cfg(not(target_os = "macos"))]
 fn names(_webview: &tauri::Webview, _control: bool) -> CmdResult<Option<usize>> {
     Ok(None)

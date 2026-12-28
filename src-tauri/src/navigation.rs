@@ -16,9 +16,9 @@ use tauri::{plugin::TauriPlugin, webview::PageLoadEvent, Runtime, Url};
 /// On Windows wry asks this for the window's own page only, so the shim is refused in either form
 /// of its address; frames have [`frame_allowed`].
 pub fn allowed(url: &Url) -> bool {
-    use crate::plugins::protocol::{is_shim_page, PLUGIN_FRAMES_SUPPORTED, SCHEME};
+    use crate::plugins::protocol::{is_shim_page, SCHEME};
     match url.scheme() {
-        s if s == SCHEME => PLUGIN_FRAMES_SUPPORTED && is_shim_page(url, false),
+        s if s == SCHEME => cfg!(target_os = "macos") && is_shim_page(url, false),
         "about" => url.path() == "blank",
         _ => crate::plugins::caller::is_app_page(url),
     }
@@ -200,8 +200,7 @@ mod tests {
             "connect-plugin://isolation-probe/__host/frame.html?probe=1",
             "connect-plugin://github/__host/frame.html#x",
         ] {
-            let supported = crate::plugins::protocol::PLUGIN_FRAMES_SUPPORTED;
-            assert_eq!(ok(shim), supported, "{shim}");
+            assert_eq!(ok(shim), cfg!(target_os = "macos"), "{shim}");
         }
         // A plugin's own documents (HTML, SVG, XML) would run its code as a page; only the shim,
         // Connect's code, may be one. Its scripts and images load as subresources.

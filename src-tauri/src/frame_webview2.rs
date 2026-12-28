@@ -13,9 +13,6 @@
 //! after Connect's (WebView2's environment variables, a company's policy). So Connect doesn't take
 //! them for granted: it asks the browser itself ([`check`]), and a page opens only once that has
 //! shown there is no network. Else it stays shut and says so (`frame_network::closed`).
-//!
-//! All of this is there only where plugin pages open (`protocol::frames_supported`).
-use crate::plugins::protocol::frames_supported;
 use tauri::Config;
 
 /// Tauri's invoke script, which leaves a frame nothing to call with.
@@ -56,15 +53,22 @@ fn older(version: &str) -> bool {
 pub fn browser_args(config: &Config) -> Option<String> {
     // Under `cargo tauri dev` Connect's own page does come over the network. Plugin pages stay shut.
     let served = tauri::is_dev() && config.build.dev_url.is_some();
-    if !cfg!(windows) || served || !frames_supported() {
+    if !cfg!(windows) || served {
         return None;
     }
     let network = if left_out("wall") { "" } else { NO_NETWORK };
     let log = std::env::var("CODEMIE_PLUGIN_SMOKE_NET_LOG")
         .ok()
         .filter(|path| cfg!(debug_assertions) && !path.is_empty())
-        .map(|path| format!("--log-net-log={path}"));
-    Some([WRY_ARGS, network, &log.unwrap_or_default()].join(" "))
+        .map(|path| format!("--log-net-log={path}"))
+        .unwrap_or_default();
+    let args = [WRY_ARGS, network, &log];
+    Some(
+        args.into_iter()
+            .filter(|a| !a.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// Gives the windows of Connect's configuration their arguments.
@@ -286,13 +290,16 @@ mod tests {
     }
 
     #[test]
-    fn nobody_gets_other_arguments_while_plugin_pages_dont_open() {
-        // Off Windows, and on Windows outside the isolation smoke.
-        assert_eq!(browser_args(&Config::default()), None);
+    fn on_windows_every_window_gets_the_same_arguments_unless_its_page_comes_over_the_network() {
         let mut config = Config::default();
         config.app.windows.push(Default::default());
         configure(&mut config);
-        assert_eq!(config.app.windows[0].additional_browser_args, None);
+        let args = config.app.windows[0].additional_browser_args.take();
+        assert_eq!(args, browser_args(&config));
+        let wanted = cfg!(windows).then(|| format!("{WRY_ARGS} {NO_NETWORK}"));
+        assert_eq!(args, wanted);
+        config.build.dev_url = Some(tauri::Url::parse("http://127.0.0.1:1430").unwrap());
+        assert_eq!(browser_args(&config), wanted.filter(|_| !tauri::is_dev()));
         assert!(!left_out("wall"));
     }
 }

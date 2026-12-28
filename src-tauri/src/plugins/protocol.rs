@@ -6,10 +6,9 @@
 //! so its CSP (`frame_csp`) admits that plugin's files and the shim served under it, not another
 //! plugin's.
 //!
-//! macOS only for now (ruling R30). Windows has its own barriers (`frame_webview2`), and until they
-//! are switched on for everyone only the isolation smoke opens a page there
-//! ([`frames_supported`]); on Linux (WebKitGTK) isolation is not verified. Any other request is
-//! refused.
+//! On macOS and Windows (ruling R30). Windows needs barriers of its own (`frame_webview2`); on Linux
+//! (WebKitGTK) isolation is not verified, and every request is refused
+//! ([`PLUGIN_FRAMES_SUPPORTED`]).
 //! - `__host/<file>` is the bundled shim, `ui/plugins/frame/<file>`. It is Connect's own code and
 //!   the same for every plugin, so any well-formed id serves it.
 //! - `__host/plugin/<id>/folder/<root>/<rel>` is an image in a folder the user gave plugin `<id>`
@@ -20,8 +19,9 @@
 //!   while the plugin is enabled (`registry::active_version`).
 //!
 //! A frame has no network of its own: its CSP lets it load only the plugin's files, `navigation`
-//! lets it go nowhere else, and `frame_network` closes what WebKit does over the network without
-//! asking either. Until that is closed for a webview, its frames get a page that says why not.
+//! lets it go nowhere else, and `frame_network` closes what the browser does over the network
+//! without asking either. Until that is closed for a webview, its frames get a page that says why
+//! not.
 //!
 //! Every response carries a CSP and `nosniff`. Files also carry
 //! `Access-Control-Allow-Origin: null`: a sandboxed frame has an opaque origin, and module scripts
@@ -41,14 +41,8 @@ use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder, U
 
 pub const SCHEME: &str = "connect-plugin";
 /// Whether plugin frames can be isolated on this platform (see the module comment).
-pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(target_os = "macos");
-const NO_PAGES: &str = "Plugin pages open only on macOS for now.";
-
-/// Whether plugin frames open in this run: where they are supported, and in the isolation smoke on
-/// Windows.
-pub fn frames_supported() -> bool {
-    PLUGIN_FRAMES_SUPPORTED || cfg!(windows) && crate::commands::smoke::isolation_asked()
-}
+pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+const NO_PAGES: &str = "Plugin pages open on macOS and Windows only.";
 
 /// What Connect's window has to know about plugin frames (`plugins_request` `frames`).
 #[derive(serde::Serialize)]
@@ -60,10 +54,10 @@ pub struct Frames {
 }
 
 pub fn frames() -> Frames {
-    let why = if !frames_supported() {
-        Some(NO_PAGES)
-    } else {
+    let why = if PLUGIN_FRAMES_SUPPORTED {
         frame_webview2::too_old().then_some(frame_webview2::TOO_OLD)
+    } else {
+        Some(NO_PAGES)
     };
     Frames {
         address: format!("{}/", origin("{id}", cfg!(windows))),
@@ -385,7 +379,12 @@ pub fn handle<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let roots = app_roots(&app);
         let closed = || frame_network::closed(&webview);
-        responder.respond(answer(&req, roots.as_ref(), frames_supported(), closed));
+        responder.respond(answer(
+            &req,
+            roots.as_ref(),
+            PLUGIN_FRAMES_SUPPORTED,
+            closed,
+        ));
     });
 }
 
@@ -858,25 +857,21 @@ mod tests {
     #[test]
     fn the_window_is_told_the_address_and_why_there_are_no_pages() {
         let told = serde_json::to_value(frames()).unwrap();
-        let (address, why) = if cfg!(windows) {
-            (
-                "http://connect-plugin.{id}.plugin.localhost/",
-                Some(NO_PAGES),
-            )
+        let address = if cfg!(windows) {
+            "http://connect-plugin.{id}.plugin.localhost/"
         } else {
-            (
-                "connect-plugin://{id}/",
-                (!cfg!(target_os = "macos")).then_some(NO_PAGES),
-            )
+            "connect-plugin://{id}/"
         };
-        assert_eq!(told, serde_json::json!({ "address": address, "why": why }));
+        assert_eq!(told["address"], address);
+        // A computer that builds Connect for Windows has a WebView2 that is new enough, or none.
+        let why = (!PLUGIN_FRAMES_SUPPORTED).then_some(NO_PAGES);
+        assert_eq!(told["why"], serde_json::json!(why));
     }
 
     #[test]
-    fn plugin_frames_are_refused_off_macos() {
-        // On Windows only the isolation smoke opens one, and Linux isn't verified (R30).
-        assert_eq!(PLUGIN_FRAMES_SUPPORTED, cfg!(target_os = "macos"));
-        assert_eq!(frames_supported(), PLUGIN_FRAMES_SUPPORTED);
+    fn plugin_frames_are_refused_where_nobody_verified_them() {
+        // Linux isn't verified (R30).
+        assert_eq!(PLUGIN_FRAMES_SUPPORTED, !cfg!(target_os = "linux"));
         let f = fixture();
         for uri in [here("client.js"), here("__host/frame.html")] {
             let req = Request::get(&uri).body(Vec::new()).unwrap();

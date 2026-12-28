@@ -116,7 +116,7 @@ pub fn settled(label: &str) -> bool {
 }
 
 /// Closes the network to the frames of a webview that was just made (the guard's
-/// `on_webview_ready`). Where plugin pages don't open, only [`SCRIPT`] is there.
+/// `on_webview_ready`). On Linux, where plugin pages don't open, only [`SCRIPT`] is there.
 pub fn close<R: Runtime>(webview: Webview<R>) {
     let label = webview.label().to_string();
     // An earlier webview may have had this label (the meeting popup's).
@@ -124,18 +124,14 @@ pub fn close<R: Runtime>(webview: Webview<R>) {
     #[cfg(target_os = "macos")]
     mac::close(&webview, label);
     #[cfg(windows)]
-    if crate::plugins::protocol::frames_supported() {
-        frame_webview2::attach(&webview, label);
-    }
+    frame_webview2::attach(&webview, label);
 }
 
 /// The page of a webview has begun to load, so on Windows its browser can be asked whether the
 /// network is closed.
 pub fn page_started<R: Runtime>(webview: &Webview<R>) {
     #[cfg(windows)]
-    if crate::plugins::protocol::frames_supported() {
-        frame_webview2::check(webview, webview.label().to_string());
-    }
+    frame_webview2::check(webview, webview.label().to_string());
     #[cfg(not(windows))]
     let _ = webview;
 }

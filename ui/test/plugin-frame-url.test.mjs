@@ -12,8 +12,8 @@ test('plugin frames use one host per plugin, in the form native names', () => {
 });
 
 test('where no plugin page opens, the reason is native’s', () => {
-  const none = pluginUrls({ address: 'http://connect-plugin.{id}.plugin.localhost/', why: 'Plugin pages open only on macOS for now.' });
-  assert.throws(() => none('github', '__host/frame.html'), /^Error: Plugin pages open only on macOS for now\.$/);
+  const none = pluginUrls({ address: 'http://connect-plugin.{id}.plugin.localhost/', why: 'Plugin pages open on macOS and Windows only.' });
+  assert.throws(() => none('github', '__host/frame.html'), /^Error: Plugin pages open on macOS and Windows only\.$/);
   // No answer opens none either.
   assert.throws(() => pluginUrls()('github', 'x'), /don’t open here/);
 });

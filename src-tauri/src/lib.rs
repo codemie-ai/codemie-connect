@@ -50,7 +50,7 @@ pub fn run() {
     } else {
         tauri::Builder::default()
     };
-    let builder = if plugins::protocol::frames_supported() && !frame_webview2::left_out("key") {
+    let builder = if !frame_webview2::left_out("key") {
         frame_webview2::invoke_system(builder)
     } else {
         builder

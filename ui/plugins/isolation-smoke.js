@@ -1,7 +1,7 @@
 // CODEMIE_PLUGIN_SMOKE=isolation (DESIGN 7.3), smoke only. Opens the isolation probe in a
 // sandboxed plugin frame exactly as plugin UIs will be opened, adds what the main window sees,
 // has Rust write $TMPDIR/connect-plugin-isolation.json with the verdict, prints it and quits.
-// On Windows, where plugin pages open in this smoke only, webview2-facts.js adds what is WebView2's.
+// On Windows webview2-facts.js adds what is WebView2's.
 import { pluginUrls } from './frame-url.js';
 import { tryNetwork } from './frame/probe-network.js';
 import { watchWebView2 } from './webview2-facts.js';

@@ -570,8 +570,8 @@ test('a plugin whose host half did not load says why, and can still be turned of
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
   // Where Connect opens no plugin page at all, that is no failure of the plugin's.
-  const noPage = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Plugin pages open only on macOS for now.', noPage: true, errors: [] });
-  assert.match(noPage, /Plugin pages open only on macOS for now\. What it does without one works here\./);
+  const noPage = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Plugin pages open on macOS and Windows only.', noPage: true, errors: [] });
+  assert.match(noPage, /Plugin pages open on macOS and Windows only\. What it does without one works here\./);
   assert.doesNotMatch(noPage, /failed/);
 });
 

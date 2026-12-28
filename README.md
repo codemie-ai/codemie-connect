@@ -111,7 +111,7 @@ Connect can record your Teams calls and turn them into a transcript, with the vo
 ## Requirements
 
 - macOS 10.15 or newer (Apple Silicon for the current release), or Windows 10/11 (64-bit)
-- Plugin pages need macOS 13.3 or newer. On Windows they don't open yet
+- Plugin pages need macOS 13.3 or newer, or on Windows Microsoft Edge WebView2 122 or newer (it updates itself)
 - Internet access on the first launch
 - A CodeMie account, or an API key for your own provider
 
