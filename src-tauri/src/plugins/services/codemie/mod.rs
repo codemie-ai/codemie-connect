@@ -788,4 +788,6 @@ fn moment(v: &Value) -> Option<NaiveDateTime> {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

@@ -830,4 +830,4 @@ async fn judge(c: &Codemie, record: Record, under: u64) -> Result<Verdict, Fail>
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

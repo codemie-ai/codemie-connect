@@ -1,0 +1,43 @@
+{
+  "both": {
+    "copy": {
+      "at": "~/.claude/skills/harbor-review",
+      "gone": false,
+      "other": "~/.copilot/skills/harbor-review"
+    },
+    "now": {
+      "binary": false,
+      "from": 0,
+      "next": null,
+      "odd": false,
+      "size": 15,
+      "text": "# Guide\nTheirs\n"
+    },
+    "was": {
+      "binary": false,
+      "from": 0,
+      "next": null,
+      "odd": false,
+      "size": 13,
+      "text": "# Guide\nMine\n"
+    }
+  },
+  "one": {
+    "now": {
+      "binary": false,
+      "from": 0,
+      "next": null,
+      "odd": false,
+      "size": 15,
+      "text": "# Guide\nTheirs\n"
+    },
+    "was": {
+      "binary": false,
+      "from": 0,
+      "next": null,
+      "odd": false,
+      "size": 13,
+      "text": "# Guide\nMine\n"
+    }
+  }
+}

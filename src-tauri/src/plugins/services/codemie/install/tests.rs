@@ -1,15 +1,19 @@
 //! Skills put on this computer, by the calls a plugin makes and the dialogs Connect shows: on a
 //! server in this computer, a home folder and a project that are temporary.
-use super::super::testing::{account, all, asked, call, refused, signed_in, Answer, Server, MARK};
+use super::super::testing::{
+    account, all, asked, call, refused, signed_in, Answer, Server, MARK, SERVER,
+};
 use super::super::{answer, peek, request};
 use super::*;
 use crate::plugins::services::testing::Env;
+use crate::plugins::testkit;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
 mod asks;
 mod ends;
+pub(in crate::plugins::services::codemie) mod facts;
 mod later;
 mod pages;
 mod spots;

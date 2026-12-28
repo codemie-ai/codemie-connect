@@ -833,4 +833,4 @@ async fn link(c: &Codemie, one: One) -> Result<Value, Fail> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

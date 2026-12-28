@@ -1,0 +1,435 @@
+{
+  "chat_clear": {
+    "name": "Release notes",
+    "plugin": "codemie plugin",
+    "turns": 2
+  },
+  "chat_delete": {
+    "name": "Release notes",
+    "plugin": "codemie plugin",
+    "turns": 2
+  },
+  "chat_share": {
+    "name": "Release notes",
+    "plugin": "codemie plugin",
+    "server": "https://codemie.example.com"
+  },
+  "identity": {
+    "email": "mira@example.com",
+    "name": "Mira Holt",
+    "other": false,
+    "server": "https://codemie.example.com"
+  },
+  "identity:other": {
+    "email": "noor@example.com",
+    "name": "Noor Vale",
+    "other": true,
+    "server": "https://codemie.example.com"
+  },
+  "policy": {
+    "assistant": "Release Writer",
+    "chat": "Release notes",
+    "now": "smart",
+    "plugin": "codemie plugin",
+    "policy": "auto"
+  },
+  "policy:smart": {
+    "assistant": "Release Writer",
+    "chat": "Release notes",
+    "now": "ask",
+    "plugin": "codemie plugin",
+    "policy": "smart"
+  },
+  "sign_in": {
+    "address": null,
+    "plugin": "codemie plugin"
+  },
+  "sign_in:again": {
+    "address": "https://codemie.example.com",
+    "plugin": "codemie plugin"
+  },
+  "sign_in_wait": {
+    "server": "https://codemie.example.com"
+  },
+  "sign_out": {
+    "name": "Mira Holt",
+    "plugin": "codemie plugin",
+    "server": "https://codemie.example.com"
+  },
+  "skill_install": {
+    "about": "Knows the tides",
+    "asks": null,
+    "by": "Mira Holt",
+    "files": [
+      {
+        "path": "SKILL.md",
+        "script": false,
+        "size": 122
+      },
+      {
+        "path": "docs/style.md",
+        "script": false,
+        "size": 0
+      },
+      {
+        "path": "scripts/check.sh",
+        "script": true,
+        "size": 23
+      }
+    ],
+    "kind": "skill",
+    "kits": [
+      "Git"
+    ],
+    "left": [
+      {
+        "path": ".DS_Store"
+      }
+    ],
+    "leftMore": 0,
+    "mcp": [
+      "docs"
+    ],
+    "name": "harbor-review",
+    "plugin": "codemie plugin",
+    "reads": [
+      "docs/style.md"
+    ],
+    "readsMore": 0,
+    "runs": [
+      {
+        "end": "",
+        "left": 0,
+        "start": ", then run"
+      }
+    ],
+    "runsMore": 0,
+    "server": "https://codemie.example.com",
+    "title": "harbor-review"
+  },
+  "skill_install:assistant": {
+    "about": "Knows every harbor",
+    "asks": false,
+    "by": "Noor Vale",
+    "files": [
+      {
+        "path": "SKILL.md",
+        "script": false,
+        "size": 1686
+      }
+    ],
+    "kind": "assistant",
+    "kits": [
+      "Jira"
+    ],
+    "left": [],
+    "leftMore": 0,
+    "mcp": [],
+    "name": "tide-helper",
+    "plugin": "codemie plugin",
+    "reads": [],
+    "readsMore": 0,
+    "runs": [],
+    "runsMore": 0,
+    "server": "https://codemie.example.com",
+    "title": "Tide Helper"
+  },
+  "skill_remove": {
+    "edited": [
+      "docs/style.md"
+    ],
+    "files": 3,
+    "folders": [
+      "~/.claude/skills/harbor-review",
+      "~/.copilot/skills/harbor-review"
+    ],
+    "kind": "skill",
+    "missing": false,
+    "more": 0,
+    "name": "harbor-review",
+    "others": [
+      "my-notes.md"
+    ],
+    "plugin": "codemie plugin",
+    "title": "harbor-review"
+  },
+  "skill_remove:missing": {
+    "edited": [],
+    "files": 3,
+    "folders": [
+      "~/.claude/skills/harbor-review",
+      "~/.copilot/skills/harbor-review"
+    ],
+    "kind": "skill",
+    "missing": true,
+    "more": 0,
+    "name": "harbor-review",
+    "others": [],
+    "plugin": "codemie plugin",
+    "title": "harbor-review"
+  },
+  "skill_update": {
+    "about": "Knows the tides",
+    "aside": [
+      "docs/new.md"
+    ],
+    "asks": null,
+    "by": "Mira Holt",
+    "edited": [
+      "docs/style.md"
+    ],
+    "files": [
+      {
+        "change": "changed",
+        "path": "SKILL.md",
+        "script": false,
+        "size": 122
+      },
+      {
+        "change": "added",
+        "path": "docs/new.md",
+        "script": false,
+        "size": 4
+      },
+      {
+        "change": "same",
+        "path": "docs/style.md",
+        "script": false,
+        "size": 0
+      },
+      {
+        "change": "same",
+        "path": "notes.md",
+        "script": false,
+        "size": 6
+      },
+      {
+        "change": "changed",
+        "path": "scripts/check.sh",
+        "script": true,
+        "size": 23
+      },
+      {
+        "change": "added",
+        "path": "scripts/new.sh",
+        "script": true,
+        "size": 19
+      },
+      {
+        "change": "removed",
+        "path": "docs/old.md",
+        "script": false,
+        "size": null
+      },
+      {
+        "change": "removed",
+        "path": "scripts/old.sh",
+        "script": true,
+        "size": null
+      }
+    ],
+    "folders": [
+      "~/.claude/skills/harbor-review"
+    ],
+    "gone": [
+      "notes.md"
+    ],
+    "kind": "skill",
+    "kits": [
+      "Git"
+    ],
+    "left": [
+      {
+        "path": ".DS_Store"
+      }
+    ],
+    "leftMore": 0,
+    "mcp": [
+      "docs"
+    ],
+    "name": "harbor-review",
+    "plugin": "codemie plugin",
+    "reads": [
+      "docs/style.md"
+    ],
+    "readsMore": 0,
+    "runs": [
+      {
+        "end": "",
+        "left": 0,
+        "start": ", then run"
+      }
+    ],
+    "runsMore": 0,
+    "server": "https://codemie.example.com",
+    "title": "harbor-review"
+  },
+  "tools": {
+    "assistant": "Release Writer",
+    "calls": [
+      {
+        "call": 0,
+        "cut": false,
+        "helper": null,
+        "input": "{\n  \"to\": \"mira@example.com\",\n  \"text\": \"The release is out.\"\n}",
+        "label": false,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "send_mail"
+      },
+      {
+        "call": 1,
+        "cut": false,
+        "helper": "Courier",
+        "input": "{\n  \"project\": \"harbor\"\n}",
+        "label": true,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "Create Issue"
+      },
+      {
+        "call": 2,
+        "cut": false,
+        "helper": null,
+        "input": "{}",
+        "label": false,
+        "missing": false,
+        "script": true,
+        "tooLong": false,
+        "tool": "execute_workspace_script"
+      }
+    ],
+    "chat": "Release notes",
+    "later": null,
+    "plugin": "codemie plugin",
+    "whole": false
+  },
+  "tools:before": {
+    "assistant": "Release Writer",
+    "calls": [
+      {
+        "call": 0,
+        "cut": false,
+        "helper": null,
+        "input": "{\n  \"to\": \"mira@example.com\",\n  \"text\": \"The release is out.\"\n}",
+        "label": false,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "send_mail"
+      },
+      {
+        "call": 1,
+        "cut": false,
+        "helper": "Courier",
+        "input": "{\n  \"project\": \"harbor\"\n}",
+        "label": true,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "Create Issue"
+      },
+      {
+        "call": 2,
+        "cut": false,
+        "helper": null,
+        "input": "{}",
+        "label": false,
+        "missing": false,
+        "script": true,
+        "tooLong": false,
+        "tool": "execute_workspace_script"
+      }
+    ],
+    "chat": "Release notes",
+    "later": "before",
+    "plugin": "codemie plugin",
+    "whole": false
+  },
+  "tools:elsewhere": {
+    "assistant": "Release Writer",
+    "calls": [
+      {
+        "call": 0,
+        "cut": false,
+        "helper": null,
+        "input": "{\n  \"to\": \"mira@example.com\",\n  \"text\": \"The release is out.\"\n}",
+        "label": false,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "send_mail"
+      },
+      {
+        "call": 1,
+        "cut": false,
+        "helper": "Courier",
+        "input": "{\n  \"project\": \"harbor\"\n}",
+        "label": true,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "Create Issue"
+      },
+      {
+        "call": 2,
+        "cut": false,
+        "helper": null,
+        "input": "{}",
+        "label": false,
+        "missing": false,
+        "script": true,
+        "tooLong": false,
+        "tool": "execute_workspace_script"
+      }
+    ],
+    "chat": "Release notes",
+    "later": "elsewhere",
+    "plugin": "codemie plugin",
+    "whole": false
+  },
+  "tools:whole": {
+    "assistant": "Release Writer",
+    "calls": [
+      {
+        "call": 0,
+        "cut": false,
+        "helper": null,
+        "input": "{\n  \"to\": \"mira@example.com\",\n  \"text\": \"The release is out.\"\n}",
+        "label": false,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "send_mail"
+      },
+      {
+        "call": 1,
+        "cut": false,
+        "helper": "Courier",
+        "input": "{\n  \"project\": \"harbor\"\n}",
+        "label": true,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "Create Issue"
+      },
+      {
+        "call": 2,
+        "cut": false,
+        "helper": null,
+        "input": "{}",
+        "label": false,
+        "missing": false,
+        "script": false,
+        "tooLong": false,
+        "tool": "execute_workspace_script"
+      }
+    ],
+    "chat": "Release notes",
+    "later": null,
+    "plugin": "codemie plugin",
+    "whole": true
+  }
+}

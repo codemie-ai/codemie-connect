@@ -410,6 +410,9 @@ pub(crate) fn signed_in(server: &Server, session: &str) -> Env {
     env
 }
 
+/// What stands in a contract fixture for the address of the test's own server.
+pub(crate) const SERVER: &str = "https://codemie.example.com";
+
 /// Stands in every field of the canned answers that a plugin must not get.
 pub(crate) const MARK: &str = "m4rker";
 
@@ -467,14 +470,27 @@ fn names_in(object: &str) -> (BTreeMap<String, String>, Vec<String>) {
     (names, others)
 }
 
-/// The facts the window wants for a dialog, and how it checks each: with one missing or a word it
-/// doesn't know, it shows no dialog at all.
-fn wanted_by_the_window(kind: &str) -> BTreeMap<String, String> {
+/// The window's list of what each dialog needs.
+fn list_of_the_window() -> String {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ui/plugins/codemie-facts.js"
     );
-    let text = std::fs::read_to_string(file).expect("the window's list of facts");
+    std::fs::read_to_string(file).expect("the window's list of facts")
+}
+
+/// The kinds of dialogs the window can show.
+pub(crate) fn wanted_kinds() -> BTreeSet<String> {
+    let text = list_of_the_window();
+    let begins = "\nconst FACTS = ";
+    let at = text.find(begins).expect("the kinds") + begins.len();
+    names_in(&text[at..]).0.into_keys().collect()
+}
+
+/// The facts the window wants for a dialog, and how it checks each: with one missing or a word it
+/// doesn't know, it shows no dialog at all.
+fn wanted_by_the_window(kind: &str) -> BTreeMap<String, String> {
+    let text = list_of_the_window();
     let object = |begins: &str| {
         let at = text.find(begins).unwrap_or_else(|| panic!("{begins}"));
         names_in(&text[at + begins.len()..])
