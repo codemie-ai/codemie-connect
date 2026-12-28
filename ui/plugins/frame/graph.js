@@ -63,6 +63,8 @@ export function createGraphs(win, doc) {
         labelDensity: 0.08, labelGridCellSize: 120, labelRenderedSizeThreshold: 7, zIndex: true,
         minCameraRatio: 0.02, maxCameraRatio: 4, stagePadding: 24, labelSize: 11, labelColor: { color: muted },
         labelFont: win.getComputedStyle(doc.body).fontFamily, hideEdgesOnMove: graph.size > 3000,
+        // Its box may have left with the page while the graph is kept; Sigma throws at the next resize.
+        allowInvalidContainer: true,
       },
       nodeReducer: (node, data) => {
         const hovered = v.hover && neighbourhood(graph, [v.hover]);
