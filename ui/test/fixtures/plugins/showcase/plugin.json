@@ -1,0 +1,14 @@
+{
+  "id": "showcase",
+  "name": "Showcase",
+  "version": "1.0.0",
+  "summary": "A synthetic plugin that shows what plugin pages are made of, for pictures and for keys",
+  "main": "main.js",
+  "client": "client.js",
+  "settings": [
+    { "key": "place", "label": "A place", "kind": "string", "help": "Any text" }
+  ],
+  "widgets": [
+    { "id": "numbers", "label": "Showcase numbers", "kind": "card", "sizes": ["M"] }
+  ]
+}

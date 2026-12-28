@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runMarketSmoke, recordCalls, SMOKE_CALL } from '../plugins/market-smoke.js';
+import { manners, picture } from '../plugins/windows-smoke.js';
 import { installDocument } from './mini-dom.mjs';
 import { openModal } from '../workspace/ui.js';
 
@@ -159,8 +160,8 @@ test('each page’s commands are recorded with how they went, and kept with the 
   await invoke('plugin_call', { id: 'scheduler', command: 'view', args: {} });
   await assert.rejects(invoke('plugin_call', { id: 'github', command: 'status', args: null }), /isn’t on/);
   assert.deepEqual(calls, [
-    { plugin: 'scheduler', command: 'view', ok: true, error: '' },
-    { plugin: 'github', command: 'status', ok: false, error: '“github” isn’t on in Connect' },
+    { plugin: 'scheduler', command: 'view', args: {}, ok: true, error: '' },
+    { plugin: 'github', command: 'status', args: null, ok: false, error: '“github” isn’t on in Connect' },
   ]);
 
   const c = fakeConnect({ frames: { scheduler: { sections: [{ id: 'main' }] } } });
@@ -210,4 +211,46 @@ test('last, every ready frame is told a meeting shows, and what its call slots d
   assert.deepEqual(by.obsidian.call, { errors: [], calls: [{ command: 'call_knowledge', ok: true, error: '' }], header: ['Knowledge'], menu: ['Save to Knowledge…'], minutes: [] });
   assert.deepEqual(by.github.call, { errors: [], calls: [], header: [], menu: [], minutes: [] });
   assert.equal(by.telegram.call, undefined, 'no frame, no meeting page');
+});
+
+test('on Windows each view is opened in both themes, and looked at while it is on screen', async () => {
+  const c = fakeConnect({ frames: { scheduler: { activities: [{ id: 'home' }], sections: [{ id: 'main' }] } } });
+  const seen = [];
+  const report = await runMarketSmoke({
+    ...c, market: '/m', runId: 'run-7', ...quick,
+    themes: ['light', 'dark'], setTheme: async theme => { seen.push(theme); }, look: async name => { seen.push(name); },
+  });
+  assert.deepEqual(seen, ['light', 'scheduler-activity-home-light', 'scheduler-section-main-light', 'dark', 'scheduler-activity-home-dark', 'scheduler-section-main-dark']);
+  assert.deepEqual(report.plugins.find(p => p.id === 'scheduler').views.map(v => [v.view, v.theme]), [['activity', 'light'], ['section', 'light'], ['activity', 'dark'], ['section', 'dark']]);
+  const asked = [];
+  await picture(async (cmd, args) => asked.push([cmd, args]))('a-name');
+  assert.deepEqual(asked, [['smoke_picture', { name: 'a-name' }]]);
+});
+
+test('keys that a plugin’s page left to the browser are named, and those nobody heard are not', async () => {
+  // The page hears each key and the menu; `left` are the ones nobody stopped.
+  const press = async ({ left = [], heard = true, zoomTo = 1 } = {}) => {
+    const calls = [];
+    const win = { devicePixelRatio: 1 };
+    const hear = what => { if (heard) calls.push({ plugin: 'showcase', command: 'heard', args: { what, stopped: !left.includes(what) } }); };
+    const went = [];
+    const invoke = async (cmd, args) => {
+      if (cmd === 'smoke_keys') {
+        assert.ok(args.keys.includes('{F5}') && args.keys.includes('^p'));
+        for (const key of ['F5', 'Ctrl+r', 'Ctrl+p', 'Ctrl+s', 'Ctrl+j', 'Ctrl+u', 'F7', 'Ctrl+f', 'F3', 'Ctrl++']) hear(key);
+        win.devicePixelRatio = zoomTo;
+        return heard;
+      } else if (args.params.button === 'right' && args.params.type === 'mouseReleased') hear('menu');
+    };
+    const frameOf = () => ({ getBoundingClientRect: () => ({ left: 200, bottom: 700 }) });
+    const report = await manners({ invoke, go: async hash => { went.push(hash); }, frameOf, calls, wait: async () => {}, win });
+    assert.deepEqual(went, ['#/p/showcase/home']);
+    return report;
+  };
+  const good = await press({ left: ['Ctrl++'] });
+  assert.deepEqual(good.wrong, [], 'nobody stops the zoom keys; the size tells');
+  assert.equal(good.heard[0], 'F5');
+  assert.deepEqual((await press({ left: ['F5', 'menu'] })).wrong, ['the browser was left F5', 'the browser was left menu']);
+  assert.deepEqual((await press({ zoomTo: 1.1 })).wrong, ['the page was made larger or smaller']);
+  assert.deepEqual(await press({ heard: false }), { pressed: false, heard: [], wrong: [] });
 });

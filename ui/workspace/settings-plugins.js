@@ -12,7 +12,6 @@ import { badge, button, card, emptyState, settingRow, toggle, spinner } from './
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
 import { THIS_COMPUTER, OS_NAME } from './platform.js';
-import { NO_PAGES } from '../plugins/frame-url.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 const OWN = 'From CodeMie’s own marketplace · it gets the access you approve';
@@ -117,7 +116,7 @@ function stateBadges(p, status) {
   if (p.enabled && p.loadError) out.push(badge('Didn’t load', 'error', 'alert'));
   if (p.update) out.push(badge(`Update ${p.update}`, 'info', 'update'));
   if (!p.market) out.push(badge('Taken back', 'warning'));
-  if (p.enabled && status?.error) out.push(status.error === NO_PAGES ? badge(`No page on ${OS_NAME}`, 'neutral') : badge('Page failed', 'warning', 'alert'));
+  if (p.enabled && status?.error) out.push(status.noPage ? badge(`No page on ${OS_NAME}`, 'neutral') : badge('Page failed', 'warning', 'alert'));
   return out.join('');
 }
 
@@ -353,7 +352,7 @@ export function installedDetail(ui, id, status) {
     p.problem ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(p.problem)}</span></p>` : '',
     !p.market ? `<p class="ws-inline-note ws-warning">${icon('info')}<span>Taken back after its list was reset. Turning it on asks you to agree to its permissions again.</span></p>` : '',
     p.enabled && p.loadError ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>Its host half didn’t load, so it isn’t running: ${e(p.loadError)}</span></p>` : '',
-    p.enabled && status?.error === NO_PAGES ? `<p class="ws-inline-note">${icon('info')}<span>${e(NO_PAGES)} What it does without one works here.</span></p>`
+    p.enabled && status?.noPage ? `<p class="ws-inline-note">${icon('info')}<span>${e(status.error)} What it does without one works here.</span></p>`
       : p.enabled && status?.error ? `<p class="ws-inline-note ws-warning">${icon('alert')}<span>Its page failed: ${e(status.error)}</span></p>` : '',
   ].join('');
   const signins = (p.signin || []).map(s => {

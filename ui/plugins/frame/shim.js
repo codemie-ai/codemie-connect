@@ -13,6 +13,7 @@
 import { V, checkFromFrame, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
 import { esc, setRow, setCard, sw, ICON, relDay, ago, patch as domPatch } from './kit.js';
 import { hostWords, renameTable, renameHost } from './host-words.js';
+import { IS_WINDOWS, quietBrowser } from './browser.js';
 
 export { hostWords, renameTable, renameHost };
 
@@ -101,8 +102,9 @@ export function createStorage(initial = {}, onChange = () => {}, max = STORAGE_M
 
 /** Starts the shim in a plugin's frame, and only there: plugin code never runs in a window that
  *  isn't a frame (where it would be Connect's own page). */
-export function startFrame(env) {
+export function startFrame(env, { windows = IS_WINDOWS } = {}) {
   if (!env.win || env.win.parent === env.win) return null;
+  if (windows) quietBrowser(env.win);
   const shim = createShim(env);
   env.win.addEventListener('message', shim.onWindowMessage);
   return shim;
@@ -482,9 +484,10 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
         },
       },
       system: {
-        // Shows a file of a folder the user gave the plugin in Finder, on the user's click.
+        // Shows a file of a folder the user gave the plugin in Finder or File Explorer, on the
+        // user's click.
         reveal: (root, path = '') => {
-          if (win.navigator?.userActivation?.isActive !== true) return Promise.reject(new Error('Finder opens only on your click'));
+          if (win.navigator?.userActivation?.isActive !== true) return Promise.reject(new Error('a file is shown only on your click'));
           return request({ method: 'reveal', root: String(root ?? ''), path: String(path ?? '') });
         },
       },

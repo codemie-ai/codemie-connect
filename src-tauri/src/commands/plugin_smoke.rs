@@ -130,7 +130,14 @@ pub fn smoke_plugins_report(app: AppHandle, report: Value) -> CmdResult<Value> {
     let (loaded, problems) = manager(&app)
         .map(|m| (m.loaded(), m.problems()))
         .unwrap_or_default();
-    let report = verdict(report, &loaded, &problems, super::smoke::run(), Some(smoke));
+    let report = verdict(
+        report,
+        &loaded,
+        &problems,
+        super::smoke::run(),
+        Some(smoke),
+        cfg!(windows),
+    );
     let path = report_path();
     let text =
         serde_json::to_string_pretty(&report).map_err(|e| InstallerError::Other(e.to_string()))?;
@@ -258,6 +265,7 @@ fn verdict(
     problems: &BTreeMap<String, String>,
     run: Option<&SmokeRun>,
     smoke: Option<&MarketSmoke>,
+    windows: bool,
 ) -> Value {
     if !report.is_object() {
         report = json!({"error": "the report is not an object"});
@@ -280,18 +288,24 @@ fn verdict(
     if let Some(e) = report.get("error").filter(|e| !e.is_null()) {
         failed.push(format!("the window: {}", text(e)));
     }
+    // On Windows: what the browser would have done with a key pressed in a plugin's page.
+    if let Some(wrong) = report["manners"]["wrong"].as_array() {
+        failed.extend(wrong.iter().map(text));
+    }
     let plugins = report["plugins"].as_array().cloned().unwrap_or_default();
     if plugins.is_empty() {
         failed.push("no plugin was installed".into());
     }
     // Review C-I1: the window makes each frame right after the install, while the manager is
     // still loading; a plugin's first call then must wait for its host half, never be refused.
+    // Whether it comes to that depends on which is quicker. On the Windows runner it doesn't, so
+    // there the report only says so (`framedBeforeLoad`).
     let early: Vec<String> = plugins
         .iter()
         .filter(|p| p["framedBeforeLoad"] == true)
         .map(|p| text(&p["id"]))
         .collect();
-    if !plugins.is_empty() && early.is_empty() {
+    if !windows && !plugins.is_empty() && early.is_empty() {
         failed.push(
             "no frame was made before its plugin loaded, so the smoke didn't try that case".into(),
         );
@@ -360,10 +374,25 @@ mod tests {
         (report, loaded, problems)
     }
 
+    /// What `scripts/plugin-pages-windows.ps1` runs the smoke with.
+    #[test]
+    fn the_marketplace_of_test_plugins_offers_what_connect_can_install() {
+        use crate::plugins::{manifest, market};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/test/fixtures/plugins");
+        let offered = market::read_catalog(&root).unwrap().plugins;
+        assert_eq!(offered.len(), 2);
+        for entry in offered {
+            let dir = market::entry_dir(&root, &entry.source).unwrap();
+            let m = manifest::parse_manifest(&dir).unwrap();
+            assert_eq!(entry.id, m.id);
+            manifest::check_compat(&m).unwrap();
+        }
+    }
+
     #[test]
     fn telegram_is_a_known_failure_and_the_rest_pass() {
         let (report, loaded, problems) = published();
-        let out = verdict(report, &loaded, &problems, Some(&run()), None);
+        let out = verdict(report, &loaded, &problems, Some(&run()), None, false);
         assert_eq!(out["pass"], true, "{out:#}");
         assert_eq!(out["failed"], json!([]));
         assert_eq!(
@@ -400,6 +429,13 @@ mod tests {
                 Box::new(|r, _, _| {
                     r["plugins"][1]["views"][0]["errors"] =
                         json!(["CSP blocked inline (style-src)"]);
+                }),
+            ),
+            (
+                "the browser was left F5",
+                Box::new(|r, _, _| {
+                    r["manners"] =
+                        json!({"heard": ["F5 (left)"], "wrong": ["the browser was left F5"]});
                 }),
             ),
             (
@@ -509,7 +545,7 @@ mod tests {
         for (want, change) in cases {
             let (mut report, mut loaded, mut problems) = published();
             change(&mut report, &mut loaded, &mut problems);
-            let out = verdict(report, &loaded, &problems, Some(&run()), None);
+            let out = verdict(report, &loaded, &problems, Some(&run()), None, false);
             assert_eq!(out["pass"], false, "{want}: {out:#}");
             assert_eq!(out["failed"], json!([want]), "{want}");
         }
@@ -520,11 +556,23 @@ mod tests {
             &BTreeMap::new(),
             Some(&run()),
             None,
+            false,
         );
         assert_eq!(empty["failed"], json!(["no plugin was installed"]));
         let (report, loaded, problems) = published();
-        let unprepared = verdict(report, &loaded, &problems, None, None);
+        let unprepared = verdict(report, &loaded, &problems, None, None, false);
         assert_eq!(unprepared["pass"], false);
+    }
+
+    #[test]
+    fn on_windows_a_frame_made_before_its_plugin_loaded_isnt_demanded() {
+        let (mut report, loaded, problems) = published();
+        for p in report["plugins"].as_array_mut().unwrap() {
+            p["framedBeforeLoad"] = json!(false);
+        }
+        let out = verdict(report, &loaded, &problems, Some(&run()), None, true);
+        assert_eq!(out["failed"], json!([]));
+        assert_eq!(out["framedBeforeLoad"], json!([]));
     }
 
     #[test]
@@ -532,7 +580,7 @@ mod tests {
         let (mut report, mut loaded, _) = published();
         report["plugins"][3] = page("telegram", json!([section("main")]));
         loaded.push("telegram".into());
-        let out = verdict(report, &loaded, &BTreeMap::new(), Some(&run()), None);
+        let out = verdict(report, &loaded, &BTreeMap::new(), Some(&run()), None, false);
         assert_eq!(out["pass"], true, "{out:#}");
         assert_eq!(out["knownFailures"], json!([]));
         assert_eq!(out["verdicts"]["telegram"]["status"], "pass");

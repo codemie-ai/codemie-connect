@@ -55,7 +55,7 @@ import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.j
 import { createVoiceController, newVoiceState, voiceBanner } from './settings-voice.js';
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
-import { pluginUrl } from '../plugins/frame-url.js';
+import { pluginUrls } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { createPluginsController } from './settings-plugins.js';
@@ -70,7 +70,8 @@ import { modelProgress, progressText, setupSheet } from './view-recording-setup.
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
-import { IS_WINDOWS, MENU_BAR, isBrowserKey, keyLetter } from './platform.js';
+import { IS_WINDOWS, MENU_BAR, keyLetter } from './platform.js';
+import { quietBrowser } from '../plugins/frame/browser.js';
 
 const ROUTES = HASH_ROUTES;
 const root = document.getElementById('workspace-app');
@@ -724,25 +725,7 @@ document.addEventListener('keydown', ev => {
   terminalDock.toggle();
 });
 
-// WebView2 is a browser underneath: its own keys and its menu would reload Connect or print the page,
-// and a file dropped where nothing takes it would open there.
-if (IS_WINDOWS) {
-  document.addEventListener('keydown', ev => { if (isBrowserKey(ev)) ev.preventDefault(); });
-  // Its menu stays where it cuts, copies or pastes, or copies a link.
-  window.addEventListener('contextmenu', ev => {
-    const selection = getSelection();
-    if (ev.target.closest?.('input,textarea,[contenteditable],a[href]')) return;
-    if (!selection.isCollapsed && selection.containsNode(ev.target, true)) return;
-    ev.preventDefault();
-  });
-  for (const name of ['dragover', 'drop']) {
-    window.addEventListener(name, ev => {
-      if (ev.defaultPrevented || !ev.dataTransfer?.types?.includes('Files')) return;
-      ev.preventDefault();
-      ev.dataTransfer.dropEffect = 'none';
-    });
-  }
-}
+if (IS_WINDOWS) quietBrowser(window, { find: true });
 
 // A click anywhere outside an open CodeMie ⋯ menu closes it.
 document.addEventListener('click', ev => {
@@ -3745,9 +3728,9 @@ async function boot() {
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
   // page the app redraws. A dev build may serve the frames from elsewhere (`pluginFrameBase`, the
   // browser E2E's stand-in for the connect-plugin scheme).
-  const frameUrl = flags.dev && typeof flags.pluginFrameBase === 'string'
-    ? (id, path) => `${flags.pluginFrameBase}${pluginUrl(id, path, { macos: true }).slice('connect-plugin://'.length)}`
-    : pluginUrl;
+  const frameUrl = pluginUrls(flags.dev && typeof flags.pluginFrameBase === 'string'
+    ? { address: `${flags.pluginFrameBase}{id}/` }
+    : await invoke('plugins_request', { op: 'frames' }).catch(err => ({ why: err?.message || String(err) })));
   // The marketplace smoke keeps what the frames ask their host halves, and how it went.
   const smokeCalls = [];
   const smoke = marketSmoke ? await import('../plugins/market-smoke.js') : null;
@@ -3888,7 +3871,8 @@ async function boot() {
   await listen('workspace:installer-settled', flushNotification);
   await listen('plugins:ask-address', event => askPluginAddress(event.payload || {}));
   // Files dropped on a plugin's page (its `ctx.onFileDrop`): Rust makes handles of that plugin's,
-  // and the page gets those, never the paths.
+  // and the page gets those, never the paths. Not on Windows: there tasks and tiles are moved by the
+  // browser's own drag and drop, and WebView2 has one or the other (`dragDropEnabled`).
   await listen('tauri://drag-drop', event => {
     const shown = pluginHost?.shown();
     const paths = Array.isArray(event.payload?.paths) ? event.payload.paths.filter(p => typeof p === 'string').slice(0, 50) : [];
@@ -3928,14 +3912,23 @@ async function boot() {
   if (state.route === 'calendar') await ensureCalendarWindow();
   if (flags.dev) window.__workspace = { store, state, route, render, ensureClaudeChoice, withClaudeChoice, codemie, meetingsUi };
   if (smoke) {
+    const windows = IS_WINDOWS ? await import('../plugins/windows-smoke.js') : null;
+    const look = windows?.picture(invoke);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const frameOf = id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`);
+    const setTheme = theme => mutate('settings_update', { theme });
     const report = await smoke.runMarketSmoke({
+      ...(windows && { themes: ['light', 'dark'], setTheme, look }),
       invoke, market: marketSmoke, runId: flags.plugin_run_id, host: pluginHost, calls: smokeCalls,
       refreshInstalled: async () => { await pluginsUi.loadInstalled(); return state.installedPlugins; },
       reloadPluginsUi: () => pluginsUi.load(),
       uiInstall: true,
-      go: hash => goHash(hash),
-      frameOf: id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`),
+      go: goHash, frameOf,
     });
+    if (windows && !report.error) {
+      for (const theme of ['light', 'dark']) await setTheme(theme).then(() => windows.around({ go: goHash, look, theme, wait }));
+      report.manners = await windows.manners({ invoke, go: goHash, frameOf, calls: smokeCalls, wait }).catch(e => ({ pressed: false, heard: [], wrong: [String(e?.message || e)] }));
+    }
     // Rust writes the verdict and quits.
     return invoke('smoke_plugins_report', { report });
   }

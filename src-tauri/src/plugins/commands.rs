@@ -4,6 +4,7 @@
 //!
 //! | op | data | answer |
 //! |---|---|---|
+//! | `frames` | | `{address, why}`: where plugins' pages are served, `{id}` for the plugin, or why no page opens here (`protocol::frames`) |
 //! | `markets` | | `[Market]` |
 //! | `market_add` | `{source}` | `Market` |
 //! | `market_refresh` | `{market}` | `Market` |
@@ -627,6 +628,7 @@ fn dispatch_with(
     mut before_retire: impl FnMut(&str),
 ) -> Result<Value> {
     match op {
+        "frames" => to_json(super::protocol::frames()),
         "markets" => to_json(market_views(paths)?),
         "market_add" => {
             let a: SourceArg = arg(data)?;

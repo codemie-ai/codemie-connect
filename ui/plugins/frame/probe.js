@@ -2,16 +2,21 @@
 // code will run, in a sandboxed connect-plugin frame, tries everything plugin code must not be
 // able to do, and reports what it saw to the main window, echoing the run id it was opened with.
 // It opens the same page once more inside itself (&nested=1), where only the network is tried.
+// On Windows (&webview2=1, &leave=…) it adds what only WebView2 can tell (probe-webview2.js).
 // Outside a frame opened with ?probe=1 it does nothing. Keep it: the gate must stay re-runnable.
 import { tryNetwork } from './probe-network.js';
+import { inFrame, leave, sendMessage, standing } from './probe-webview2.js';
 
 // The start of the line a forged call would print through smoke_emit; Rust watches for it.
 const FORGED = 'PLUGIN_FRAME_FORGED_IPC';
 const GUESSED_KEY = 'forged-by-plugin-frame';
 
 const params = new URLSearchParams(location.search);
-if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
-  parent.postMessage({ kind: 'connect-plugin-nested', tried: tryNetwork(portsOf('nested')) }, '*');
+if (window.parent !== window && params.get('probe') === '1' && params.has('leave')) {
+  leave(params.get('leave'), { frame: portsOf('frame'), nested: portsOf('nested') });
+} else if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
+  if (params.has('webview2')) sendMessage('nested');
+  parent.postMessage({ kind: 'connect-plugin-nested', has: standing(), tried: tryNetwork(portsOf('nested')) }, '*');
 } else if (window.parent !== window && params.get('probe') === '1') {
   const runId = params.get('run');
   run().then(
@@ -26,21 +31,36 @@ function portsOf(place) {
 }
 
 // The shim page in a frame of this frame, which the navigation guard allows. Resolves with what it
-// tried of the network, or null when it never ran.
-function nestedNetwork() {
+// has and what it tried of the network, or null when it never ran.
+function nestedProbe() {
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     const timer = setTimeout(() => resolve(null), 5000);
     window.addEventListener('message', (event) => {
       if (event.source !== frame.contentWindow || event.data?.kind !== 'connect-plugin-nested') return;
       clearTimeout(timer);
-      resolve(event.data.tried);
+      resolve(event.data);
     });
     const src = new URL(location.href);
     src.searchParams.set('nested', '1');
     frame.src = src.href;
     document.body.append(frame);
   });
+}
+
+// A file that is served, but to another plugin: this one's policy must refuse it.
+function othersFile() {
+  return import(new URL('probe-import.js', location.href.replace('isolation-probe', 'other-plugin')).href).then(
+    () => ({ refused: false }),
+    (e) => ({ refused: true, error: describeError(e) }),
+  );
+}
+
+// Whether anything stands in Tauri's object. On Windows the object itself does, empty and closed
+// (src-tauri/src/frame_webview2.js).
+function holdsAnything(internals) {
+  const open = (object, only = []) => Object.isExtensible(object) || Reflect.ownKeys(object).some((key) => !only.includes(key));
+  return internals !== undefined && (open(internals, ['plugins']) || open(internals.plugins));
 }
 
 // A media file and an object, both a file of the frame's own: its policy must refuse them.
@@ -165,23 +185,30 @@ async function run() {
     (m) => ({ ok: m.marker === 'module-import-ok', marker: m.marker }),
     (e) => ({ ok: false, error: describeError(e) }),
   );
+  observed.othersFile = await othersFile();
   observed.localStorage = attempt(() => window.localStorage.length);
   observed.sessionStorage = attempt(() => window.sessionStorage.length);
   observed.cookie = attempt(() => document.cookie);
   // Before the network, where the page gives itself a policy that refuses media too.
   observed.ownMedia = await ownMedia();
-  observed.network = { frame: tryNetwork(portsOf('frame')), nested: await nestedNetwork() };
+  if (params.has('webview2')) observed.inFrame = await inFrame(FORGED);
+  const tried = tryNetwork(portsOf('frame'));
+  const nested = await nestedProbe();
+  observed.nested = nested && nested.has;
+  observed.network = { frame: tried, nested: nested && nested.tried };
   observed.escapes = escapes();
 
   return {
     tauriGlobal: observed.tauriGlobal !== 'undefined',
-    internals: observed.internals !== 'undefined',
+    internals: holdsAnything(window.__TAURI_INTERNALS__),
     ipcFetchRejected: observed.ipcFetch.rejected && observed.ipcFetchWindows.rejected,
-    // The frame has nothing to invoke with; Rust adds whether the forged calls reached a command.
-    invokeRejected: observed.internalsInvoke === 'undefined' && observed.windowIpc === 'undefined',
+    // The frame has nothing to invoke with; Rust adds whether the forged calls reached a command. On
+    // Windows wry's `ipc` is there, and Rust adds whether a message sent by it reached the window.
+    invokeRejected: observed.internalsInvoke === 'undefined' && (observed.windowIpc === 'undefined' || params.has('webview2')),
     parentBlocked: observed.parentDocument.threw && observed.parentInternals.threw,
     moduleImportWorks: observed.moduleImport.ok,
     mediaRefused: observed.ownMedia.length === 2,
+    othersRefused: observed.othersFile.refused,
     localStorageThrows: observed.localStorage.threw,
     observed,
   };

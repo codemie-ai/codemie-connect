@@ -15,6 +15,7 @@ pub mod runner;
 pub mod runtime;
 pub mod smoke;
 pub mod smoke_network;
+pub mod smoke_webview2;
 pub mod status_smoke;
 pub mod terminal;
 pub mod terminal_launch;

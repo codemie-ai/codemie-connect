@@ -6,6 +6,7 @@ import { lastFolder } from '../workspace/format.js';
 import { projectName } from '../workspace/analytics-model.js';
 import { callOfMeeting } from '../workspace/meetings-model.js';
 import * as platform from '../workspace/platform.js';
+import { isBrowserKey, isFindKey, quietBrowser } from '../plugins/frame/browser.js';
 
 const config = name => JSON.parse(readFileSync(new URL(`../../src-tauri/${name}`, import.meta.url), 'utf8'));
 
@@ -34,11 +35,45 @@ test('the last folder of a path, as this computer writes it', () => {
 test('the browser keys are the ones Connect has no use for', () => {
   const key = (key, mods = {}) => ({ key, ctrlKey: false, altKey: false, ...mods });
   for (const k of [key('F5'), key('F5', { ctrlKey: true }), key('r', { ctrlKey: true }), key('R', { ctrlKey: true, shiftKey: true }), key('p', { ctrlKey: true })]) {
-    assert.equal(platform.isBrowserKey(k), true, JSON.stringify(k));
+    assert.equal(isBrowserKey(k), true, JSON.stringify(k));
   }
   for (const k of [key('r'), key('Enter', { ctrlKey: true }), key('c', { ctrlKey: true }), key('v', { ctrlKey: true }), key('f', { ctrlKey: true }), key('z', { ctrlKey: true }), key('@', { ctrlKey: true, altKey: true })]) {
-    assert.equal(platform.isBrowserKey(k), false, JSON.stringify(k));
+    assert.equal(isBrowserKey(k), false, JSON.stringify(k));
   }
+});
+
+test('the browser’s keys, menu and drops do nothing by themselves, and the page still hears of each', () => {
+  const heard = [];
+  const selection = { isCollapsed: true, containsNode: () => false };
+  quietBrowser({ getSelection: () => selection, addEventListener: (type, fn, first) => heard.push([type, fn, !!first]) });
+  // The keys before any listener of the page's.
+  assert.deepEqual(heard.map(([type, , first]) => [type, first]), [['keydown', true], ['contextmenu', false], ['dragover', false], ['drop', false]]);
+  const fire = (type, ev) => {
+    let stopped = !!ev.defaultPrevented;
+    heard.find(([t]) => t === type)[1]({ ...ev, preventDefault: () => { stopped = true; } });
+    return stopped;
+  };
+  assert.equal(fire('keydown', { key: 'F5' }), true);
+  assert.equal(fire('keydown', { key: 'a' }), false);
+  const find = { key: 'f', ctrlKey: true };
+  assert.equal(fire('keydown', find), true);
+  quietBrowser({ getSelection: () => selection, addEventListener: (type, fn) => heard.unshift([type, fn]) }, { find: true });
+  assert.equal(fire('keydown', find), false, 'Connect’s own window keeps find in page');
+  assert.equal(fire('keydown', { key: 'F5' }), true);
+  assert.equal(isFindKey({ key: 'F3' }), true);
+  assert.equal(isFindKey({ key: 'f' }), false, 'typing');
+  const on = selector => ({ closest: wanted => (selector && wanted.split(',').includes(selector) ? {} : null) });
+  assert.equal(fire('contextmenu', { target: on(null) }), true);
+  for (const kept of ['input', 'textarea', 'a[href]', '[contenteditable]']) assert.equal(fire('contextmenu', { target: on(kept) }), false, kept);
+  Object.assign(selection, { isCollapsed: false, containsNode: () => true });
+  assert.equal(fire('contextmenu', { target: on(null) }), false, 'on selected text');
+  const dropped = { types: ['Files'], dropEffect: 'copy' };
+  assert.equal(fire('drop', { dataTransfer: dropped }), true);
+  assert.equal(dropped.dropEffect, 'none');
+  assert.equal(fire('dragover', { dataTransfer: { types: ['text/plain'] } }), false, 'a task card');
+  const taken = { types: ['Files'], dropEffect: 'copy' };
+  fire('drop', { defaultPrevented: true, dataTransfer: taken });
+  assert.equal(taken.dropEffect, 'copy', 'the page took it');
 });
 
 test('on Windows a shortcut is told by its key code, whatever letter the layout has there', () => {

@@ -164,6 +164,23 @@ jobs:
           CI: true
         run: .\build-installer.ps1
 
+      # The app that is in the installer opens a plugin's frame, which tries everything a plugin must
+      # not be able to do. That the smoke notices is shown by plugin-frames-windows.yml.
+      - name: Check plugin frames are isolated (isolation smoke)
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          CODEMIE_PLUGIN_SMOKE: isolation
+        run: |
+          $Report = Join-Path ([System.IO.Path]::GetTempPath()) 'connect-plugin-isolation.json'
+          $App = Start-Process src-tauri\target\release\app.exe -PassThru
+          if (-not $App.WaitForExit(150000)) { taskkill /PID $App.Id /T /F | Out-Null }
+          if (-not (Test-Path $Report)) { Write-Error 'the window never reported'; exit 1 }
+          $Smoke = Get-Content $Report -Raw | ConvertFrom-Json -AsHashtable
+          $Smoke.observed.webview2 | ConvertTo-Json -Depth 6
+          Write-Host "pass: $($Smoke.pass); failed: $($Smoke.failed -join ', ') $($Smoke['error'])"
+          if (-not $Smoke.pass) { exit 1 }
+
       - name: Upload Windows CI artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

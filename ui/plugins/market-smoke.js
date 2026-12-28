@@ -34,11 +34,11 @@ export const SMOKE_CALL = Object.freeze({
 const MAX_CALLS = 400;
 
 /** Connect's invoke for the plugin frames' host, keeping each `plugin_call` a frame made (its
- *  plugin, command, and how it went) in `calls`. */
+ *  plugin, command and arguments, and how it went) in `calls`. */
 export function recordCalls(invoke, calls) {
   return async (cmd, args) => {
     if (cmd !== 'plugin_call') return invoke(cmd, args);
-    const call = { plugin: String(args?.id || ''), command: String(args?.command || ''), ok: false, error: '' };
+    const call = { plugin: String(args?.id || ''), command: String(args?.command || ''), args: args?.args ?? null, ok: false, error: '' };
     if (calls.length < MAX_CALLS) calls.push(call);
     try {
       const value = await invoke(cmd, args);
@@ -60,12 +60,14 @@ const visible = el => !!el && !el.hidden && (() => {
  * Runs the smoke and returns its report. `invoke` is Connect's own; `host` the plugin frames' host
  * (`status`, `shown`); `refreshInstalled()` reloads the installed list (so the host makes the
  * frames) and returns it; `go(hash)` opens a route; `frameOf(id)` is a plugin's frame element;
- * `calls` what `recordCalls` keeps of the frames' commands.
+ * `calls` what `recordCalls` keeps of the frames' commands. Each view is opened once in every one of
+ * `themes` (after `setTheme(theme)`), and `look(name)` is called while it is on screen.
  */
 export async function runMarketSmoke({
   invoke, market, runId, host, refreshInstalled, reloadPluginsUi, uiInstall = false, go, frameOf, calls = [],
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
   settleMs = 2500, loadTimeoutMs = 60000, frameTimeoutMs = 20000,
+  themes = [''], setTheme = async () => {}, look = async () => {},
 }) {
   const report = { runId: runId || null, market: null, plugins: [], error: null };
   try {
@@ -165,20 +167,25 @@ export async function runMarketSmoke({
         ...status.sections.map(s => ({ view: 'section', id: s.id, hash: `#/settings/plugins/${entry.id}/${s.id}` })),
         ...(status.card ? [{ view: 'card', id: '', hash: `#/settings/plugins/${entry.id}` }] : []),
       ];
-      for (const v of views) {
-        const before = host.status(entry.id)?.errors.length || 0;
-        const callsBefore = calls.length;
-        await go(v.hash);
-        await wait(settleMs);
-        const after = host.status(entry.id);
-        entry.views.push({
-          ...v,
-          shown: host.shown()?.id === entry.id && visible(frameOf(entry.id)),
-          ready: !!after?.ready,
-          height: after?.height || 0,
-          errors: (after?.errors || []).slice(before),
-          calls: callsOf(callsBefore),
-        });
+      for (const theme of themes) {
+        if (theme) await setTheme(theme);
+        for (const v of views) {
+          const before = host.status(entry.id)?.errors.length || 0;
+          const callsBefore = calls.length;
+          await go(v.hash);
+          await wait(settleMs);
+          await look([entry.id, v.view, v.id, theme].filter(Boolean).join('-'));
+          const after = host.status(entry.id);
+          entry.views.push({
+            ...v,
+            ...(theme && { theme }),
+            shown: host.shown()?.id === entry.id && visible(frameOf(entry.id)),
+            ready: !!after?.ready,
+            height: after?.height || 0,
+            errors: (after?.errors || []).slice(before),
+            calls: callsOf(callsBefore),
+          });
+        }
       }
     }
 
