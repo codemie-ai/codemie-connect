@@ -49,8 +49,8 @@ export function apply(ctx) {
   });
   page('sheet', 'Showcase sheet', () => {
     setTimeout(() => {
-      if (showing === 'sheet') ctx.ui.sheet(`<h2>A sheet over the page</h2><p>It has the keyboard until it is closed.</p>${setRow('Tell me', 'When something is ready', sw('on', on, 'Tell me'))}
-        <div class="sc-row"><button class="btn">Cancel</button><button class="btn primary">Save</button></div>`, { label: 'A sheet' });
+      if (showing === 'sheet') ctx.ui.sheet(`<div class="sc-sheet"><h2>A sheet over the page</h2><p>It has the keyboard until it is closed.</p>${setRow('Tell me', 'When something is ready', sw('on', on, 'Tell me'))}
+        <div class="sc-row"><button class="btn">Cancel</button><button class="btn primary">Save</button></div></div>`, { label: 'A sheet' });
     }, 50);
     return `<h1>Under the sheet</h1>${table()}`;
   });

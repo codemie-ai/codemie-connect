@@ -4,7 +4,8 @@ name: Plugin frames (Windows)
 # runner, as shipped and with one barrier left out at a time (scripts/plugin-frames-windows.ps1). The
 # facts are kept as an artifact, also when it is red. Then the pages of the test plugins, with a
 # picture of each in both themes and real keys pressed in one (scripts/plugin-pages-windows.ps1). It
-# runs when the files behind plugin frames change, or by hand.
+# runs when the files behind plugin frames change, by hand, and every week, since WebView2 updates
+# without a change of ours. ci.yaml runs the smoke once in the release build of every pull request.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -15,13 +16,18 @@ on:
       - src-tauri/src/commands/plugin_smoke.rs
       - src-tauri/src/commands/smoke*.rs
       - src-tauri/src/frame_*
+      - src-tauri/src/lib.rs
       - src-tauri/src/navigation.rs
       - src-tauri/src/plugins/caller.rs
       - src-tauri/src/plugins/protocol.rs
+      - src-tauri/src/workspace/meeting_alert.rs
+      - src-tauri/Cargo.toml
       - src-tauri/Cargo.lock
       - src-tauri/tauri*.conf.json
       - ui/plugins/**
       - ui/test/fixtures/plugins/**
+  schedule:
+    - cron: '23 5 * * 1'
   workflow_dispatch:
 
 permissions:

@@ -45,6 +45,7 @@ $Taken = @(Get-ChildItem $Pictures -Filter *.png)
 Write-Host "Pictures: $($Taken.Count) in $Pictures"
 $Manners = if ($Smoke.Contains("manners")) { $Smoke.manners } else { @{ pressed = $false; heard = @() } }
 Write-Host "Keys pressed: $($Manners.pressed). The page heard: $(if ($Manners.heard) { $Manners.heard -join ', ' } else { 'nothing' })"
+if (-not $Smoke.framedBeforeLoad) { Write-Host "No page was made before its plugin had loaded, so that case wasn't tried" }
 foreach ($Why in $Smoke.failed) { Write-Host "- $Why" -ForegroundColor Red }
 if (-not $Smoke.pass) { Fail "a plugin's page isn't as it must be; everything is in $(Join-Path $Out 'report.json')" }
 if (-not $Taken) { Fail "there are no pictures" }

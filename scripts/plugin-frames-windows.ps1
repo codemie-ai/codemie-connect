@@ -166,7 +166,8 @@ Add-Run "after-another"
 
 if ($OthersArguments) {
     $Policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
-    New-Item -Path $Policy -Force | Out-Null
+    # With -Force a key that is there would lose the values it has.
+    if (-not (Test-Path $Policy)) { New-Item -Path $Policy -Force | Out-Null }
     Set-ItemProperty -Path $Policy -Name "app.exe" -Value '--host-resolver-rules="MAP * 127.0.0.1"'
     try { Add-Run "others-arguments" } finally { Remove-ItemProperty -Path $Policy -Name "app.exe" }
 }
