@@ -641,6 +641,7 @@ export function pluginContract() {
       manifest: hello,
     },
     signin: contract('plugins-signin'),
+    codemieTools: contract('codemie-dialogs')['tools:whole'],
   };
 }
 

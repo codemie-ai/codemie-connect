@@ -4,10 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { show, settle, failed, document, read, clock, above, THEIRS } from './codemie-dialog-harness.mjs';
 import { Element, sameElement } from './mini-dom.mjs';
-import { FACTS, ENDLESS } from './codemie-dialog-facts.mjs';
+import { ENDLESS, LOOKS, facts, page } from './codemie-dialog-facts.mjs';
 
-const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
-const page = (text, more = {}) => ({ text, from: 0, next: null, size: new TextEncoder().encode(text).length, odd: false, binary: false, ...more });
 const HOME = '~/.claude/skills/harbor-review';
 /** Rust's answers for a dialog where all is well. */
 const fine = ({ file, folder, name, agent, scope }) => {
@@ -26,14 +24,14 @@ const later = () => { let give, fail; const promise = new Promise((a, b) => { gi
 test('a_skill_says_who_wrote_it_where_it_comes_from_and_every_file', async () => {
   const d = install();
   const text = d.text();
-  assert.match(text, /Harbor plugin asks to write a skill to this computer/);
-  for (const words of [/Harbor review/, /Mira Holt/, /https:\/\/codemie\.example\.com/, /Reviews a change of project harbor/]) assert.match(text, words);
-  assert.deepEqual(d.all('[data-file]').map(el => el.textContent), ['SKILL.md1.4 KB', 'Can runscripts/check.sh320 B', 'docs/style.mdempty'], 'what can run isn’t far down the list');
+  assert.match(text, /codemie plugin asks to write a skill to this computer/);
+  for (const words of [/harbor-review/, /Mira Holt/, /https:\/\/codemie\.example\.com/, /Knows the tides/]) assert.match(text, words);
+  assert.deepEqual(d.all('[data-file]').map(el => el.textContent), ['SKILL.md122 B', 'Can runscripts/check.sh23 B', 'docs/style.mdempty'], 'what can run isn’t far down the list');
   assert.match(text, /3 files/);
   assert.match(text, /1 of its files can run as a program/);
   assert.match(text, /Left out[^\n]*\n\.DS_Store/);
   assert.match(text, /Files that Claude Code may read when the skill loads:\ndocs\/style\.md/);
-  assert.match(text, /It expects these tools\. They aren’t installed with it[^\n]*\nJira\ntides \(MCP server\)/);
+  assert.match(text, /It expects these tools\. They aren’t installed with it[^\n]*\nGit\ndocs \(MCP server\)/);
   assert.doesNotMatch(text, /assistant|codemie setup/, 'that is said for an assistant');
   d.close();
   const bare = install({ by: null, about: null, kits: [], mcp: [], left: [], reads: [], runs: [], files: [{ path: 'SKILL.md', size: 5, script: false }] });
@@ -83,7 +81,7 @@ test('what_isnt_listed_is_counted', () => {
 test('an_assistant_says_that_its_author_can_change_it_and_what_its_tools_do', () => {
   const says = { false: /its tools run without asking you/, true: /tools that need your yes aren’t available; the others run without asking you/, null: /Connect can’t tell whether its tools ask before they run/ };
   for (const [asks, words] of Object.entries(says)) {
-    const d = install({ kind: 'assistant', asks: JSON.parse(asks) });
+    const d = show('skill_install', facts('skill_install:assistant', { asks: JSON.parse(asks) }));
     const text = d.text();
     assert.match(text, words);
     // That a tool asks nobody, or may not, is no line among others.
@@ -584,10 +582,10 @@ test('a_skill_that_tells_the_agent_something_else_says_so_first', () => {
 });
 
 test('an_update_says_what_the_author_did_scripts_first', async () => {
-  const d = update();
+  const d = update({ gone: ['docs/old.md', 'notes.md'] });
   assert.deepEqual(d.all('[data-file]').map(el => el.textContent.replace(/Can run/, '')), [
-    'Changed: SKILL.md1.4 KB', 'New script: scripts/new.sh20 B', 'Changed script: scripts/check.sh320 B',
-    'New: docs/new.md90 B', 'Removed script: scripts/old.sh', 'Removed: docs/old.md', 'Same: docs/style.md40 B', 'Same: notes.md12 B',
+    'Changed: SKILL.md122 B', 'New script: scripts/new.sh19 B', 'Changed script: scripts/check.sh23 B',
+    'New: docs/new.md4 B', 'Removed script: scripts/old.sh', 'Removed: docs/old.md', 'Same: docs/style.mdempty', 'Same: notes.md6 B',
   ]);
   const text = d.text();
   assert.match(text, /The author added or changed 2 files that can run/);
@@ -612,41 +610,41 @@ test('an_update_says_what_the_author_did_scripts_first', async () => {
 });
 
 test('a_changed_file_is_compared_with_the_one_on_this_computer', async () => {
-  const d = update({}, () => ({ now: page('one\ntwo new\nthree'), was: page('one\ntwo\nthree') }));
+  const d = update({}, () => LOOKS.one);
   await d.press('scripts/check.sh');
   const panel = d.dialog.querySelector('[data-part="file"]');
-  assert.equal(panel.querySelector('.ws-cm-removed').textContent, 'Removed: 1 linetwo');
-  assert.equal(panel.querySelector('.ws-cm-added').textContent, 'Added: 1 linetwo new');
+  assert.equal(panel.querySelector('.ws-cm-removed').textContent, 'Removed: 1 lineMine');
+  assert.equal(panel.querySelector('.ws-cm-added').textContent, 'Added: 1 lineTheirs');
   await d.press('Show both texts');
-  assert.match(read(panel), /The new copy\n[^]*two new[^]*As it is on this computer\n[^]*two\n/);
+  assert.match(read(panel), /The new copy\n[^]*Theirs[^]*As it is on this computer\n[^]*Mine\n/);
   d.close();
 });
 
 test('of_two_copies_on_this_computer_that_differ_the_dialog_says_which_it_shows', async () => {
-  const copy = { at: '~/.copilot/skills/harbor-review', other: HOME, gone: false };
+  const { copy } = LOOKS.both;
   const open = async answer => {
     const d = update({}, () => answer);
     await d.press('scripts/check.sh');
     return { d, says: () => read(d.dialog.querySelector('[data-part="file"]')), names: () => d.all('.ws-cm-open button').map(el => el.getAttribute('aria-label')) };
   };
-  const differs = /The copy in ~\/\.claude\/skills\/harbor-review is different\./;
-  const one = await open({ now: page('one\ntwo new'), was: page('one\ntwo'), copy });
+  const differs = /The copy in ~\/\.copilot\/skills\/harbor-review is different\./;
+  const one = await open(LOOKS.both);
   assert.match(one.says(), differs);
-  assert.match(one.says(), /What is in ~\/\.copilot\/skills\/harbor-review, and what the update makes of it\./);
+  assert.match(one.says(), /What is in ~\/\.claude\/skills\/harbor-review, and what the update makes of it\./);
   await one.d.press('Show both texts');
   assert.match(one.says(), differs);
-  assert.match(one.says(), /The new copy\n[^]*two new[^]*As it is in ~\/\.copilot\/skills\/harbor-review\n[^]*two\n/);
+  assert.match(one.says(), /The new copy\n[^]*Theirs[^]*As it is in ~\/\.claude\/skills\/harbor-review\n[^]*Mine\n/);
   assert.doesNotMatch(one.says(), /on this computer/);
   one.d.close();
   // Long ones stand one after the other at once.
   const long = await open({ now: page('a', { next: 1, size: 9 }), was: page('b', { next: 1, size: 9 }), copy: { ...copy, gone: true } });
-  assert.match(long.says(), /Connect doesn’t find this file in ~\/\.claude\/skills\/harbor-review\.[^]*As it is in ~\/\.copilot\/skills\/harbor-review\n/);
+  assert.match(long.says(), /Connect doesn’t find this file in ~\/\.copilot\/skills\/harbor-review\.[^]*As it is in ~\/\.claude\/skills\/harbor-review\n/);
   assert.doesNotMatch(long.says(), /is different/);
-  assert.equal(long.names().at(-1), 'Show more: text of scripts/check.sh, as it is in ~/.copilot/skills/harbor-review');
+  assert.equal(long.names().at(-1), 'Show more: text of scripts/check.sh, as it is in ~/.claude/skills/harbor-review');
   long.d.close();
   const same = await open({ now: page('x'), was: page('x'), copy });
   assert.match(same.says(), differs);
-  assert.match(same.says(), /The new copy and the one in ~\/\.copilot\/skills\/harbor-review are the same\./);
+  assert.match(same.says(), /The new copy and the one in ~\/\.claude\/skills\/harbor-review are the same\./);
   same.d.close();
   // Nothing of a path is HTML, and what can't be read is no comparison.
   const evil = await open({ now: page('x'), was: page('y'), copy: { ...copy, at: 'a/<img src=x>\u202e', other: '<b>b</b>' } });
@@ -748,7 +746,7 @@ test('removing_says_what_is_deleted_and_what_stays', async () => {
 });
 
 test('a_skill_whose_folders_are_gone_only_leaves_the_list', async () => {
-  const d = show('skill_remove', facts('skill_remove', { missing: true, folders: [], edited: [], others: [] }));
+  const d = show('skill_remove', facts('skill_remove:missing'));
   assert.equal(d.dialog.querySelector('h2').textContent, 'Take this skill off the list?');
   assert.match(d.text(), /Connect finds no folder of it, or only a link\. It touches nothing on this computer/);
   assert.doesNotMatch(d.text(), /deletes|undo/);

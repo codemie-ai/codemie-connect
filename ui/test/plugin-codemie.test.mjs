@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createCodemieBridge, MAX_CALLS } from '../plugins/codemie.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { shown } from '../plugins/codemie-text.js';
+import { facts as real } from './codemie-dialog-facts.mjs';
 
 const REC = { id: 'harbor', name: 'Harbor' };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -118,14 +119,14 @@ test('a_33rd_call_at_once_is_over_the_limit', async () => {
 test('a_sign_in_goes_from_the_address_to_the_browser_to_the_name', async () => {
   let arrive;
   const r = rust({
-    frame_codemie: [confirm('sign_in', { plugin: 'Harbor', address: 'https://codemie.example.com' })],
+    frame_codemie: [confirm('sign_in', real('sign_in:again'))],
     frame_codemie_peek: [
       failed('bad', 'Type the server’s address only'),
       { value: { address: 'https://codemie.example.com' } },
       () => new Promise(resolve => { arrive = resolve; }),
     ],
     frame_codemie_answer: [
-      confirm('sign_in_wait', { server: 'https://codemie.example.com' }),
+      confirm('sign_in_wait', KINDS.sign_in_wait),
       { value: { state: 'in' } },
     ],
   });
@@ -136,7 +137,7 @@ test('a_sign_in_goes_from_the_address_to_the_browser_to_the_name', async () => {
   // The address: prefilled, and a wrong one is said while the dialog is still open.
   const address = m.last();
   assert.match(address.opts.body, /value="https:\/\/codemie\.example\.com"/);
-  assert.match(address.opts.body, /Harbor/);
+  assert.match(address.opts.body, /codemie plugin/);
   await assert.rejects(m.submit(address, { address: 'nowhere/x' }), { message: 'Type the server’s address only' });
   assert.equal(address.open, true);
   await m.submit(address, { address: ' codemie.example.com ' });
@@ -152,12 +153,12 @@ test('a_sign_in_goes_from_the_address_to_the_browser_to_the_name', async () => {
   assert.equal(wait.opts.submit, '');
   assert.match(wait.opts.body, /codemie\.example\.com/);
   assert.deepEqual(r.sent[4], ['frame_codemie_peek', { id: 'harbor', token: 't-sign_in_wait', ask: { wait: true } }]);
-  arrive(confirm('identity', { name: 'Mira Holt', email: 'mira@example.com', server: 'https://codemie.example.com', other: true }));
+  arrive(confirm('identity', real('identity:other')));
   await settle();
   assert.equal(wait.open, false);
   const who = m.last();
-  assert.match(who.opts.body, /Mira Holt/);
-  assert.match(who.opts.body, /mira@example\.com/);
+  assert.match(who.opts.body, /Noor Vale/);
+  assert.match(who.opts.body, /noor@example\.com/);
   assert.match(who.opts.body, /not the account/);
   await m.submit(who);
   assert.deepEqual(await call, { state: 'in' });
@@ -167,7 +168,7 @@ test('a_sign_in_goes_from_the_address_to_the_browser_to_the_name', async () => {
 
 test('waiting_for_the_browser_ends_when_closed_and_when_the_time_is_over', async () => {
   const waiting = script => {
-    const r = rust({ frame_codemie: [confirm('sign_in_wait', { server: 'https://codemie.example.com' })], ...script });
+    const r = rust({ frame_codemie: [confirm('sign_in_wait', KINDS.sign_in_wait)], ...script });
     const m = modals();
     const bridge = createCodemieBridge({ send: r.send, dialogs: createCodemieDialogs({ openModal: m.openModal }) });
     return { r, m, call: bridge.call(REC, 'account.signIn', {}, () => true) };
@@ -190,8 +191,8 @@ test('waiting_for_the_browser_ends_when_closed_and_when_the_time_is_over', async
 
 test('not_me_goes_back_to_waiting', async () => {
   const r = rust({
-    frame_codemie: [confirm('identity', { name: 'Noor Vale', email: null, server: 'https://codemie.example.com', other: false })],
-    frame_codemie_answer: [confirm('sign_in_wait', { server: 'https://codemie.example.com' }), failed('cancelled')],
+    frame_codemie: [confirm('identity', real('identity', { email: null }))],
+    frame_codemie_answer: [confirm('sign_in_wait', KINDS.sign_in_wait), failed('cancelled')],
     frame_codemie_peek: [() => new Promise(() => {})],
   });
   const m = modals();
@@ -248,11 +249,11 @@ test('a_dialog_that_comes_after_cancel_is_answered_no', async () => {
   // The browser came back just when the user closed the waiting dialog: Rust has the next one open.
   let arrive;
   const r = rust({
-    frame_codemie: [confirm('sign_in_wait', { server: 'https://codemie.example.com' })],
+    frame_codemie: [confirm('sign_in_wait', KINDS.sign_in_wait)],
     frame_codemie_peek: [() => new Promise(resolve => { arrive = resolve; })],
     frame_codemie_answer: [
       failed('not_found', 'This question isn’t open any more'),
-      confirm('sign_in_wait', { server: 'https://codemie.example.com' }, 't-again'),
+      confirm('sign_in_wait', KINDS.sign_in_wait, 't-again'),
       failed('cancelled'),
     ],
   });
@@ -262,7 +263,7 @@ test('a_dialog_that_comes_after_cancel_is_answered_no', async () => {
   await settle();
   m.last().close();
   await assert.rejects(call, { code: 'cancelled' });
-  arrive(confirm('identity', { name: 'Mira Holt', email: null, server: 'https://codemie.example.com', other: false }));
+  arrive(confirm('identity', KINDS.identity));
   await settle();
   assert.equal(m.all.length, 1, 'nobody is asked any more');
   assert.deepEqual(r.sent.slice(2).map(([op, d]) => [op, d.token, d.choice]), [
@@ -387,12 +388,7 @@ test('right_after_a_cancel_the_next_question_is_a_no_that_says_why', async () =>
   assert.equal(m.all.length, 3);
 });
 
-const KINDS = {
-  sign_in: { plugin: 'Harbor', address: null },
-  sign_in_wait: { server: 'https://codemie.example.com' },
-  identity: { name: 'Mira Holt', email: 'mira@example.com', server: 'https://codemie.example.com', other: false },
-  sign_out: { plugin: 'Harbor', name: 'Mira Holt', server: 'https://codemie.example.com' },
-};
+const KINDS = Object.fromEntries(['sign_in', 'sign_in_wait', 'identity', 'sign_out'].map(kind => [kind, real(kind)]));
 
 test('every_dialog_is_guarded_and_starts_on_cancel', async () => {
   for (const [kind, facts] of Object.entries(KINDS)) {

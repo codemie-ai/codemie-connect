@@ -33,7 +33,7 @@ fn stops_at(steps: &[Value]) -> (Answer, Value) {
 
 impl World {
     /// Where scripts may call other tools when `bridge` says so (`None`: the server doesn't).
-    async fn with_scripts(bridge: Option<Value>) -> World {
+    pub(super) async fn with_scripts(bridge: Option<Value>) -> World {
         let mut config = config(json!({"enabled": true}));
         if let Some(enabled) = bridge {
             let part = json!({"id": BRIDGE, "settings": {"enabled": enabled}});

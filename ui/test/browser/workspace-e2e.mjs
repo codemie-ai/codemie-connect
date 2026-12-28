@@ -1649,16 +1649,16 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     frame_skill_check: d => ({ name: d.name, description: 'Notes of Hello', path: `~/.claude/skills/${d.name}/SKILL.md`, replaces: false }),
     frame_skill_install: d => { window.__pluginSaid.push(['skill', clone(d)]); return { installed: true }; },
     address_answer: d => { window.__pluginSaid.push(['address', clone(d)]); return null; },
-    // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short, or what
-    // a check put into `__codemieAsk` (`{kind, facts}`); a look at more of it gives `__codemieLook`,
-    // after `__codemieWait` ms.
+    // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short (Rust's
+    // own answer with these two calls), or what a check put into `__codemieAsk` (`{kind, facts}`); a
+    // look at more of it gives `__codemieLook`, after `__codemieWait` ms.
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
-    frame_codemie: () => ({ confirm: window.__codemieAsk ? { token: 't-1', ...window.__codemieAsk } : { token: 't-1', kind: 'tools', facts: {
-      plugin: 'Hello', chat: 'Release notes', assistant: 'Harbor guide', whole: true, later: null,
+    frame_codemie: () => ({ confirm: { token: 't-1', ...(window.__codemieAsk || { kind: 'tools', facts: {
+      ...pluginInit.codemieTools, plugin: 'Hello',
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
-        .map(([tool, input, cut], call) => ({ call, tool, label: false, helper: null, input, cut, tooLong: false, missing: false, script: false })),
-    } } }),
+        .map(([tool, input, cut], call) => ({ ...pluginInit.codemieTools.calls[0], call, tool, input, cut })),
+    } }) } }),
     frame_codemie_peek: async d => { window.__codemieSent.push(['peek', clone(d)]); await sleep(window.__codemieWait || 0); return { value: window.__codemieLook || { input: codemieMail } }; },
     frame_codemie_answer: d => {
       window.__codemieSent.push(['answer', clone(d)]);

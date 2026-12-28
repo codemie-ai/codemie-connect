@@ -2,24 +2,39 @@
 // `ctx.codemie` (ui/plugins/codemie-dialogs.js). All people, chats and servers are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { show, settle, failed, document, clock, above } from './codemie-dialog-harness.mjs';
 import { sameElement } from './mini-dom.mjs';
-import { FACTS, ENDLESS } from './codemie-dialog-facts.mjs';
+import { ANSWERS, ENDLESS, facts, kindOf } from './codemie-dialog-facts.mjs';
 import { createCodemieBridge } from '../plugins/codemie.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { openModal } from '../workspace/ui.js';
 
 const HOSTILE = '<img src=x onerror="window.pwned=1"><img/src=x>\u202e';
-const facts = (kind, more = {}) => ({ ...structuredClone(FACTS[kind]), ...more });
+const NAMES = Object.keys(ANSWERS);
 const calls = (...changes) => facts('tools').calls.map((c, i) => ({ ...c, ...changes[i] }));
 
 // ------------------------------------------------------------------ every dialog
 
+test('every_kind_the_window_knows_has_a_real_answer_and_each_answer_opens_its_dialog', () => {
+  // The window only says of a dialog whether it can say its facts, so its list is read as text.
+  const [, list] = readFileSync(new URL('../plugins/codemie-facts.js', import.meta.url), 'utf8').match(/\nconst FACTS = \{\n([^]*?)\n\};/);
+  const known = [...list.matchAll(/^ {2}(\w+): \{/gm)].map(([, kind]) => kind);
+  assert.ok(known.length >= 12, known.join());
+  assert.deepEqual(NAMES.filter(name => name === kindOf(name)).sort(), known.sort());
+  for (const name of NAMES) {
+    const d = show(kindOf(name), facts(name), { peek: () => new Promise(() => {}) });
+    assert.ok(d.dialog?.open, `${name} opens no dialog`);
+    assert.doesNotMatch(d.text(), /undefined|null|NaN|\[object/, name);
+    d.close();
+  }
+});
+
 test('every_dialog_starts_on_cancel_takes_no_yes_at_once_and_closes_with_escape', async () => {
-  for (const kind of Object.keys(FACTS)) {
+  for (const kind of NAMES) {
     const before = document.createElement('button');
     before.focus();
-    const d = show(kind, facts(kind), { peek: () => new Promise(() => {}), early: true });
+    const d = show(kindOf(kind), facts(kind), { peek: () => new Promise(() => {}), early: true });
     assert.equal(d.dialog.querySelectorAll('.ws-modal-footer [data-modal-close]').length, 1, kind);
     sameElement(document.activeElement, d.dialog.querySelector('.ws-modal-footer [data-modal-close]'), kind);
     // A click meant for the page, or Enter held down.
@@ -34,8 +49,8 @@ test('every_dialog_starts_on_cancel_takes_no_yes_at_once_and_closes_with_escape'
 });
 
 test('a_dialog_closes_when_the_page_that_asked_goes', async () => {
-  for (const kind of Object.keys(FACTS)) {
-    const d = show(kind, facts(kind), { peek: () => new Promise(() => {}) });
+  for (const kind of NAMES) {
+    const d = show(kindOf(kind), facts(kind), { peek: () => new Promise(() => {}) });
     d.page.abort();
     assert.equal(await d.choice, null, kind);
     assert.equal(document.querySelectorAll('dialog').length, 0);
@@ -43,16 +58,16 @@ test('a_dialog_closes_when_the_page_that_asked_goes', async () => {
 });
 
 /** Every string in `value`, but Connect's own words, made `evil`; and where each stood. */
-const OWN = { kind: true, policy: true, now: true, change: true };
+const OWN = { kind: true, policy: true, now: true, change: true, later: true };
 let nth = 0;
 const spoil = value => (typeof value === 'string' ? `${HOSTILE}${nth++}` : Array.isArray(value) ? value.map(spoil)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, OWN[k] && typeof v === 'string' ? v : spoil(v)])) : value);
 const strings = value => (typeof value === 'string' ? 1 : value && typeof value === 'object' ? Object.entries(value).reduce((n, [k, v]) => n + (OWN[k] ? 0 : strings(v)), 0) : 0);
 
 test('nothing_somebody_else_wrote_is_html_hidden_or_in_the_look_of_connects_words', async () => {
-  for (const kind of Object.keys(FACTS)) {
+  for (const kind of NAMES) {
     const evil = spoil(facts(kind));
-    const d = show(kind, evil, { peek: () => new Promise(() => {}) });
+    const d = show(kindOf(kind), evil, { peek: () => new Promise(() => {}) });
     const { dialog } = d;
     assert.equal(dialog.querySelectorAll('img').length, 0, kind);
     assert.ok(!dialog.textContent.includes('\u202e'), kind);
@@ -69,11 +84,11 @@ test('nothing_somebody_else_wrote_is_html_hidden_or_in_the_look_of_connects_word
 });
 
 test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
-  for (const kind of Object.keys(FACTS)) {
-    for (const key of Object.keys(FACTS[kind])) {
+  for (const kind of NAMES.filter(name => name === kindOf(name))) {
+    for (const key of Object.keys(ANSWERS[kind])) {
       for (const wrong of [undefined, { a: 1 }, 'neither', [7]]) {
         // A text may say anything.
-        if (wrong === 'neither' && typeof FACTS[kind][key] === 'string' && !OWN[key]) continue;
+        if (wrong === 'neither' && typeof ANSWERS[kind][key] === 'string' && !OWN[key]) continue;
         if (wrong === 'neither' && ['chat', 'by', 'about', 'name', 'address', 'email'].includes(key)) continue;
         const d = show(kind, facts(kind, { [key]: wrong }));
         d.dialog?.close();
@@ -89,7 +104,7 @@ test('a_fact_of_another_type_is_no_dialog_with_a_hole_in_it', async () => {
   await assert.rejects(show('tools', facts('tools', { calls: calls({ call: 1 }) })).choice, /can’t show/);
   await assert.rejects(show('tools', facts('tools', { calls: [] })).choice, /can’t show/);
   // Skills: a file listed twice, none at all, no word on where it goes, a change nobody knows.
-  const files = FACTS.skill_update.files;
+  const { files } = ANSWERS.skill_update;
   for (const [kind, more] of [['skill_install', { files: [] }], ['skill_install', { files: [files[0], files[0]] }], ['skill_update', { files: [{ ...files[0], change: 'moved' }] }],
     ['skill_update', { files: [{ ...files[0], script: undefined }] }], ['skill_update', { folders: [] }], ['skill_remove', { folders: [] }]]) {
     await assert.rejects(show(kind, facts(kind, more)).choice, /can’t show/, JSON.stringify(more));
@@ -109,15 +124,15 @@ test('a_long_name_pushes_none_of_connects_words_away', () => {
     d.close();
   }
   // What is wrong with who signed in comes before the name they gave themselves.
-  const d = show('identity', facts('identity', { other: true }));
-  assert.match(d.text(), /\nThis is not the account you used in Connect last time\.[^\n]*\nContinue as Mira Holt \(mira@example\.com\) on https:\/\/codemie\.example\.com\?/);
+  const d = show('identity', facts('identity:other'));
+  assert.match(d.text(), /\nThis is not the account you used in Connect last time\.[^\n]*\nContinue as Noor Vale \(noor@example\.com\) on https:\/\/codemie\.example\.com\?/);
   d.close();
 });
 
 // ------------------------------------------------------------------ tools
 
 test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
-  const d = show('tools', facts('tools'));
+  const d = show('tools', facts('tools:whole'));
   const top = above(d.dialog, '.ws-cm-calls');
   for (const words of [/Calls without a tick are refused when you allow others/, /CodeMie doesn’t say where these tools come from/]) assert.match(top, words);
   // To let all tools run isn't what is offered first. What that means stands before its box, not after it.
@@ -126,10 +141,12 @@ test('what_a_yes_to_calls_rests_on_stands_before_them', () => {
   assert.match(box, /Allow call 3\s+The box below is only for this assistant, and only for messages you send with this plugin\. It covers later messages too, with all they bring along: skills, data sources, files, web search, code and making pictures\. It holds, whatever the tools are given, until you change it, clear the chat or sign out\. Connect still asks before a script that can use other tools, but only in this answer\.\s*$/);
   const hint = d.dialog.querySelector(`#${d.box('Let all tools run in this chat').getAttribute('aria-describedby')}`);
   assert.match(hint.textContent, /It covers later messages too/);
-  // What a script can do stands before what it was given.
-  const script = d.all('.ws-cm-call')[2];
-  assert.match(above(script, '.ws-cm-given'), /run_script\s*This script can use the assistant’s other tools without asking you/);
   d.close();
+  // What a script can do stands before what it was given. Beside such a one Rust never offers all tools.
+  const scripts = show('tools', facts('tools'));
+  assert.match(above(scripts.all('.ws-cm-call')[2], '.ws-cm-given'), /execute_workspace_script\s*This script can use the assistant’s other tools without asking you/);
+  assert.doesNotMatch(scripts.text(), /Let all tools run/);
+  scripts.close();
 });
 
 test('that_later_tools_of_an_answer_may_run_unasked_is_said_before_the_calls', () => {
@@ -138,19 +155,21 @@ test('that_later_tools_of_an_answer_may_run_unasked_is_said_before_the_calls', (
     elsewhere: 'Connect doesn’t know which setting the message was sent with, so later tools of this answer may run without asking.',
   };
   for (const later of ['before', 'elsewhere', null]) {
-    const d = show('tools', facts('tools', { later, whole: false }));
+    const answer = facts(later ? `tools:${later}` : 'tools');
+    assert.equal(answer.later, later);
+    const d = show('tools', answer);
     const top = above(d.dialog, '.ws-cm-calls');
     for (const [when, words] of Object.entries(said)) assert.equal(top.includes(words), when === later, `${later}: ${top}`);
     assert.equal(d.text().includes('Later tools') || d.text().includes('later tools'), later !== null);
     // It is told, not warned of, and costs no click.
     assert.deepEqual(d.all('.ws-warning').map(el => el.textContent), d.all('.ws-cm-call .ws-warning').map(el => el.textContent));
-    assert.equal(d.all('input').length, FACTS.tools.calls.length);
+    assert.equal(d.all('input').length, answer.calls.length);
     d.close();
   }
 });
 
 test('no_box_moves_when_the_last_call_is_ticked', async () => {
-  const d = show('tools', facts('tools'));
+  const d = show('tools', facts('tools:whole'));
   const why = d.dialog.querySelector('[data-part="whole-why"]');
   for (const n of [1, 2, 3]) await d.tick(`Allow call ${n}`);
   assert.deepEqual([why.hidden, why.style.visibility], [false, 'hidden'], 'its line stays, or a dialog scrolled to its end would get shorter and move under the pointer');
@@ -164,17 +183,17 @@ test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => 
   const [mail, issue, search] = d.all('.ws-cm-call').map(el => el.textContent);
   assert.match(mail, /Call 1: send_mail/);
   assert.match(mail, /"to": "mira@example\.com"/);
-  assert.doesNotMatch(mail, /Harbor guide/, 'the dialog says that one once');
+  assert.doesNotMatch(mail, /Release Writer/, 'the dialog says that one once');
   // A helper is another assistant than the one of the chat.
   assert.match(issue, /Create Issue/);
   assert.match(issue, /asked for by the helper Courier/);
   assert.doesNotMatch(mail + search, /helper/);
   assert.match(issue, /CodeMie doesn’t say the tool’s exact name/);
   assert.doesNotMatch(mail, /exact name/);
-  assert.match(search, /run_script/);
+  assert.match(search, /execute_workspace_script/);
   assert.match(search, /This script can use the assistant’s other tools without asking you/);
   const text = d.text();
-  assert.match(text, /Harbor guide/);
+  assert.match(text, /Release Writer/);
   assert.match(text, /Release notes/);
   assert.equal(text.match(/CodeMie doesn’t say where these tools come from/g).length, 1);
   assert.equal(text.match(/CodeMie runs calls it takes for safe in any case, also after a no/g).length, 1);
@@ -189,7 +208,7 @@ test('a_call_is_shown_with_its_real_name_its_arguments_and_who_calls_it', () => 
 });
 
 test('a_helper_with_the_name_of_the_assistant_is_named_as_a_helper', () => {
-  for (const [helper, says] of [['Harbor guide', /asked for by the helper Harbor guide/], ['', /asked for by a helper that CodeMie doesn’t name/], [' \n', /asked for by a helper that CodeMie doesn’t name/]]) {
+  for (const [helper, says] of [[ANSWERS.tools.assistant, /asked for by the helper Release Writer/], ['', /asked for by a helper that CodeMie doesn’t name/], [' \n', /asked for by a helper that CodeMie doesn’t name/]]) {
     const d = show('tools', facts('tools', { calls: calls({ helper }) }));
     assert.match(d.all('.ws-cm-call')[0].textContent, says);
     d.close();
@@ -339,7 +358,7 @@ test('a_cut_call_that_cant_be_opened_stays_off', async () => {
 });
 
 test('a_call_nobody_can_read_can_never_be_ticked_and_says_why', async () => {
-  const d = show('tools', facts('tools', { calls: calls({ tooLong: true, cut: true }, { missing: true, input: '' }) }), { peek: async () => ({ input: 'all' }) });
+  const d = show('tools', facts('tools:whole', { calls: calls({ tooLong: true, cut: true }, { missing: true, input: '' }) }), { peek: async () => ({ input: 'all' }) });
   const [long, missing] = d.all('.ws-cm-call');
   assert.match(long.textContent, /more than Connect can show, so it can’t be allowed/);
   assert.match(missing.textContent, /CodeMie doesn’t say what this call was given, so it can’t be allowed/);
@@ -357,7 +376,7 @@ test('a_call_nobody_can_read_can_never_be_ticked_and_says_why', async () => {
 });
 
 test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_later_messages', async () => {
-  const d = show('tools', facts('tools'));
+  const d = show('tools', facts('tools:whole'));
   const whole = d.box('Let all tools run in this chat');
   assert.deepEqual([whole.checked, whole.disabled], [false, true]);
   assert.match(d.text(), /only for this assistant, and only for messages you send with this plugin/);
@@ -379,7 +398,7 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
   await d.tick('Let all tools run in this chat');
   await d.submit();
   assert.deepEqual(await d.choice, { allow: [0, 1, 2], whole: true });
-  const without = show('tools', facts('tools', { whole: false }));
+  const without = show('tools', facts('tools'));
   assert.doesNotMatch(without.text(), /Let all tools run/);
   for (const n of [1, 2, 3]) await without.tick(`Allow call ${n}`);
   await without.submit();
@@ -389,7 +408,7 @@ test('all_tools_of_a_chat_is_off_at_first_needs_every_call_and_says_it_covers_la
 test('clicks_that_go_on_from_before_the_dialog_tick_nothing', async t => {
   const pass = clock(t);
   const press = async (el, detail) => { el.fire('mousedown', { detail }); el.fire('mouseup', { detail }); el.click(detail); await settle(); };
-  const d = show('tools', facts('tools'), { early: true });
+  const d = show('tools', facts('tools:whole'), { early: true });
   const looksOff = () => 'still' in d.dialog.dataset;
   for (const [every, row] of [[200, false], [460, true]]) {
     for (const el of [d.box('Allow call 1'), d.box('Let all tools run in this chat')]) {
@@ -435,7 +454,7 @@ test('a_quick_second_click_takes_a_tick_away_and_never_gives_one', async t => {
   };
   for (const name of ['Allow call 1', 'Let all tools run in this chat']) {
     for (const words of [true, false]) {
-      const d = show('tools', facts('tools'), { early: true });
+      const d = show('tools', facts('tools:whole'), { early: true });
       pass(450);
       // All tools of a chat need a yes to every call first.
       if (name.startsWith('Let all')) for (const n of [1, 2, 3]) d.box(`Allow call ${n}`).click(0);
@@ -477,12 +496,12 @@ test('the_bridge_sends_exactly_the_call_that_was_opened_and_ticked', async () =>
 });
 
 test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
-  const first = show('tools', facts('tools', { calls: calls({ cut: true }) }), { peek: async () => ({ input: 'all of it' }) });
+  const first = show('tools', facts('tools:whole', { calls: calls({ cut: true }) }), { peek: async () => ({ input: 'all of it' }) });
   await first.press('Show all of it');
   for (const n of [1, 2, 3]) await first.tick(`Allow call ${n}`);
   await first.tick('Let all tools run in this chat');
   await first.submit();
-  const next = show('tools', facts('tools', { calls: calls({ cut: true }) }));
+  const next = show('tools', facts('tools:whole', { calls: calls({ cut: true }) }));
   assert.deepEqual(next.all('input').map(b => [b.checked, b.disabled]), [[false, true], [false, false], [false, false], [false, true]]);
   assert.match(next.text(), /This isn’t all of it/);
   assert.equal(next.main.disabled, true);
@@ -492,10 +511,10 @@ test('the_next_question_about_tools_is_drawn_from_scratch', async () => {
 // ------------------------------------------------------------------ a chat's setting, clearing, deleting, sharing
 
 test('fewer_questions_says_for_whom_where_and_how_long', async () => {
-  const all = show('policy', facts('policy', { policy: 'auto', now: 'ask' }));
+  const all = show('policy', facts('policy', { now: 'ask' }));
   const text = all.text();
-  assert.match(text, /Harbor plugin/);
-  assert.match(text, /Harbor guide/);
+  assert.match(text, /codemie plugin/);
+  assert.match(text, /Release Writer/);
   assert.match(text, /Release notes/);
   assert.match(text, /Every tool of this assistant then runs in this chat without asking you/);
   // Nothing asks about these when a message is sent.
@@ -503,15 +522,15 @@ test('fewer_questions_says_for_whom_where_and_how_long', async () => {
   assert.match(text, /later messages/);
   // Some can't: no other dialog says so any more.
   assert.match(text, /Now every tool waits for your yes, as far as CodeMie can make it wait\./);
-  assert.match(text, /only for messages you send with Harbor plugin/);
+  assert.match(text, /only for messages you send with codemie plugin/);
   assert.equal(all.main.textContent, 'Let all tools run');
   await all.submit();
   assert.equal(await all.choice, true);
-  const some = show('policy', facts('policy', { policy: 'smart', now: 'ask', chat: null }));
+  const some = show('policy', facts('policy:smart', { chat: null }));
   assert.match(some.text(), /Tools that CodeMie takes for safe then run without asking you\. The others still wait for your yes, as far as CodeMie can make them wait\./);
   assert.doesNotMatch(some.text(), /null|Every tool of|bring along/);
   some.close();
-  const from = show('policy', facts('policy', { policy: 'auto', now: 'smart' }));
+  const from = show('policy', facts('policy'));
   assert.match(from.text(), /Now tools that CodeMie doesn’t take for safe wait for your yes, as far as CodeMie can make them wait\./);
   from.close();
 });
@@ -522,7 +541,7 @@ test('clearing_and_deleting_say_that_all_goes_and_cant_be_undone', async () => {
     assert.equal(d.dialog.querySelector('h2').textContent, title);
     const text = d.text();
     assert.match(text, /all messages of the chat Release notes/i);
-    assert.match(text, /There are 12 questions with their answers just now\. Newer ones go too/);
+    assert.match(text, /There are 2 questions with their answers just now\. Newer ones go too/);
     assert.match(text, /can’t undo/);
     assert.match(d.main.className, /ws-btn-danger/);
     await d.submit();
