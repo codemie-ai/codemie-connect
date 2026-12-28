@@ -8,7 +8,8 @@
 //!   session it is shown; it never names a program.
 //! - The program starts like Terminal.app starts it: through a login `zsh`, in the folder, with
 //!   its words passed as arguments (`exec "$0" "$@"`), so nothing in them reaches the shell as
-//!   code. A parent Claude Code session's variables are removed.
+//!   code. A parent Claude Code session's variables are removed. Windows has no such shell, so
+//!   nothing starts there ([`Terminals::start`]).
 //! - Each session keeps its newest output (`SCROLLBACK`), so a tab drawn again (the window
 //!   reloaded or opened again) shows what ran. Output events carry the byte offset they start
 //!   at, so a tab that read the kept output skips the events already in it.
@@ -277,8 +278,12 @@ impl Terminals {
         Ok(info)
     }
 
-    /// Starts generation n+1 of session `id` in a new PTY.
+    /// Starts generation n+1 of session `id` in a new PTY. Not on Windows, whatever asks: `command`
+    /// names a program that Windows doesn't have.
     fn start(&self, id: &str, resume: bool, emit: Emit) -> Result<Info, String> {
+        if cfg!(windows) {
+            return Err("Connect's own terminal opens on macOS only.".into());
+        }
         let (launch, (cols, rows), generation) = {
             let map = self.sessions.lock().unwrap();
             let s = map.get(id).ok_or("That session is gone.")?;
@@ -741,6 +746,26 @@ pub fn open_claude(
         claude_launch(plugin_id, plugin_name, folder, argv),
         app_emit(app),
     )
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_starts_on_windows_and_no_tab_stays() {
+        let t = Terminals::default();
+        let folder = std::env::temp_dir();
+        let emit: Emit = Arc::new(|event: &str, _: Value| panic!("{event}"));
+        for launch in [
+            claude_launch("hello", "Hello", &folder, vec!["claude".into()]),
+            agent_launch(&folder, "codemie-claude", "prod", "Claude Code").unwrap(),
+        ] {
+            let refused = t.open(launch, emit.clone()).unwrap_err();
+            assert_eq!(refused, "Connect's own terminal opens on macOS only.");
+        }
+        assert!(t.list().is_empty());
+    }
 }
 
 #[cfg(all(test, unix))]
