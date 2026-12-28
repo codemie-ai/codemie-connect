@@ -40,8 +40,8 @@ fn grants_file(s: &Services, id: &str) -> PathBuf {
     s.data_of(id).join("folders.json")
 }
 
-/// The roots granted to plugin `id` under `paths`, for those who read them by themselves (the
-/// frames' image route, Reply Twin): without those that `root_of` refuses for `touches_own`.
+/// The roots granted to plugin `id` under `paths`, for who reads them for the plugin by itself (the
+/// frames' image route): without those that `root_of` refuses for `touches_own`.
 pub fn granted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
     let mut all = noted_roots(paths, id);
     all.retain(|root| !touches_own(paths, &real(Path::new(root))));
@@ -53,7 +53,9 @@ pub fn roots(s: &Services, id: &str) -> Vec<String> {
     noted_roots(&s.paths, id)
 }
 
-fn noted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
+/// All that the user granted, also a folder that no plugin gets (`touches_own`). For Connect's own
+/// code that looks for itself at what it may read there: Reply Twin.
+pub fn noted_roots(paths: &PluginPaths, id: &str) -> Vec<String> {
     read_json(&paths.data_of(id).join("folders.json"), json!([]))
         .as_array()
         .into_iter()

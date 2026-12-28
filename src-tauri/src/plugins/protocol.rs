@@ -505,19 +505,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn folder_images_come_only_from_a_granted_folder_of_the_frames_own_plugin() {
-        let f = fixture();
-        let root = (f.roots.granted_roots)("hello").unwrap().remove(0);
-        let enc: String = root
-            .bytes()
+    /// A folder as one segment of an address.
+    fn encoded(root: &str) -> String {
+        root.bytes()
             .map(|b| match b {
                 b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
                     (b as char).to_string()
                 }
                 _ => format!("%{b:02X}"),
             })
-            .collect();
+            .collect()
+    }
+
+    /// One that was given before Connect's own data came there.
+    #[test]
+    fn no_image_comes_from_a_folder_with_connects_own_data() {
+        use crate::plugins::install::{install, sheet_hash, Agreement};
+        use crate::plugins::testkit::{self, manifest};
+        let env = testkit::env();
+        testkit::local_market(&env, &[manifest("hello", "1.0.0")]);
+        let nothing = Agreement {
+            keys: &[],
+            sheet_hash: &sheet_hash(&[]),
+        };
+        install(&env.paths, "local", "hello", nothing).unwrap();
+        let data = env.paths.root.parent().unwrap();
+        let vault = env.dir.path().join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let [vault, data] = [vault.as_path(), data].map(|dir| {
+            fs::write(dir.join("chart.png"), b"\x89PNG").unwrap();
+            dunce::canonicalize(dir).unwrap().display().to_string()
+        });
+        let own = env.paths.data_of("hello");
+        fs::create_dir_all(&own).unwrap();
+        let noted = serde_json::json!([vault, data]);
+        fs::write(own.join("folders.json"), noted.to_string()).unwrap();
+        let roots = registry_roots(env.paths.clone(), Box::new(|_| None));
+        for (root, status) in [(vault, 200), (data, 404)] {
+            let enc = encoded(&root);
+            let url = format!("connect-plugin://hello/__host/plugin/hello/folder/{enc}/chart.png");
+            assert_eq!(get(&roots, &url).status(), status, "{root}");
+        }
+    }
+
+    #[test]
+    fn folder_images_come_only_from_a_granted_folder_of_the_frames_own_plugin() {
+        let f = fixture();
+        let root = (f.roots.granted_roots)("hello").unwrap().remove(0);
+        let enc = encoded(&root);
         let url =
             |rest: &str| format!("connect-plugin://hello/__host/plugin/hello/folder/{enc}/{rest}");
         let ok = get(&f.roots, &url("Files/chart.png"));
