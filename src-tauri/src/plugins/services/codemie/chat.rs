@@ -3,6 +3,7 @@
 //! - `streams`: answers on their way, kept here so that a page can go and come back.
 //! - `send`: a message, joining an answer and stopping one.
 //! - `follow`: an answer until its end; `spot`: which one of the stored ones it is.
+//! - `given`: which answers a page knows, by their places.
 //! - `tools`: which tools may run in a chat, and the user's choice.
 //! - `review`: the calls that wait, and the user's yes or no to them.
 //!
@@ -21,6 +22,7 @@ use streams::Streams;
 use tokio::time::Instant;
 
 mod follow;
+pub(super) mod given;
 mod review;
 mod send;
 mod spot;
@@ -53,6 +55,7 @@ const POLICIES: Duration = if cfg!(test) {
 pub(super) struct Kept {
     pub streams: Streams,
     pub histories: Histories,
+    pub given: given::Given,
     pub tools: tools::Choices,
 }
 
@@ -118,7 +121,7 @@ pub(super) async fn run(
             };
             change(c, &chat, json!({ "folder": folder })).await?
         }
-        "chat.rate" => rate(c, arguments(op, args)?).await?,
+        "chat.rate" => rate(c, who, arguments(op, args)?).await?,
         "chat.clear" => return doom(c, who, chat(args)?, true).await,
         "chat.remove" => return doom(c, who, chat(args)?, false).await,
         "chat.share" => return share(c, who, chat(args)?).await,
@@ -286,8 +289,8 @@ async fn new_folder(c: &Codemie, ask: Folder) -> Result<Value, Fail> {
 
 // ------------------------------------------------------------------ one chat
 
-/// The histories that were read last, for what follows the reading: earlier turns, a step in full,
-/// a rating.
+/// The histories that were read last, for what is shown after the reading: earlier turns, a step in
+/// full.
 #[derive(Default)]
 pub(super) struct Histories {
     /// Apart, for the timer that drops them. Nothing else is locked while this is.
@@ -491,7 +494,7 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
     };
     let busy = stream.is_none() && chat.is_running() && !is_over;
     // A long chat takes a while to write down.
-    api::aside(move || {
+    let written = api::aside(move || {
         let (part, mut earlier) = window(&chat.turns, ask.before);
         let mut all: Vec<_> = part.iter().map(|turn| ended(turn, &known)).collect();
         let own = stream.as_ref().filter(|_| ask.before.is_none());
@@ -502,20 +505,25 @@ async fn get(c: &Codemie, who: &Caller, ask: Get) -> Result<Value, Fail> {
         if let Some(last) = all.len().checked_sub(turns.len() + 1) {
             earlier = Some(all[last].index + 1);
         }
+        let given = all.iter().rev().take(turns.len());
+        let given: Vec<_> = given.map(|turn| given::marks(turn)).collect();
         if let Some((index, id)) = own {
             let its = turns.iter_mut().find(|turn| turn["index"] == index);
             its.into_iter().for_each(|turn| turn["stream"] = json!(id));
         }
         let (members, totals) = &*beside;
-        json!({
+        let page = json!({
             "id": chat.id, "name": chat.name, "folder": chat.folder, "pinned": chat.pinned,
             "project": chat.project, "model": chat.model,
             "asks": strictly(&chat.policy) == Policy::Ask, "assistants": members, "turns": turns,
             "earlier": earlier, "totals": totals, "running": stream.map(|s| s.id.clone()),
             "busy": busy,
-        })
-    })
-    .await
+        });
+        (page, given)
+    });
+    let (page, given) = written.await?;
+    c.held_under(under, |held| held.chats.given.note(&who.p.id, id, given));
+    Ok(page)
 }
 
 /// Answers by their places, and why each failed as only Connect knows; `None`: it waited until the
@@ -695,7 +703,7 @@ struct Rate {
     comment: Option<String>,
 }
 
-async fn rate(c: &Codemie, ask: Rate) -> Result<Value, Fail> {
+async fn rate(c: &Codemie, who: &Caller, ask: Rate) -> Result<Value, Fail> {
     let id = api::id(&ask.chat)?;
     let mark = match &ask.mark {
         Value::Null => None,
@@ -708,8 +716,8 @@ async fn rate(c: &Codemie, ask: Rate) -> Result<Value, Fail> {
         return Err(Fail::new("limit", "This comment is too long"));
     }
     let under = c.session()?.generation;
-    let answer = find(c, id, under, |chat| {
-        let answer = chat.answer(ask.turn, ask.answer)?;
+    let place = (ask.turn, ask.answer);
+    let answer = given::find(c, who, id, under, place, |_, answer| {
         Some((answer.at?, answer.assistant.clone()?, answer.clone()))
     });
     let (at, assistant, answer) = answer.await?;

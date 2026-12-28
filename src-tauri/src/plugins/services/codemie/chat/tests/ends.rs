@@ -612,6 +612,7 @@ async fn what_an_old_reading_doesnt_have_is_read_again() {
             .unwrap()
             .extend([asks(3, "And?"), answers(3, "High at six.")]);
     });
+    w.get("c-1").await;
     let rating = json!({"chat": "c-1", "turn": 3, "answer": 0, "mark": "up"});
     call(&w.env, "chat.rate", rating).await.unwrap();
     assert_eq!(w.posts("/v1/feedback")[0]["messageIndex"], 9);

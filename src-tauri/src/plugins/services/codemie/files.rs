@@ -758,14 +758,18 @@ pub(super) async fn export(s: &Arc<Services>, who: &Caller, args: Value) -> Resu
         _ => return Err(Fail::new("bad", "chat.export doesn't take these arguments")),
     };
     let under = c.session()?.generation;
-    let (title, place) = chat::find(c, id, under, |chat| {
-        let place = match one {
-            None => None,
-            Some((turn, answer)) => Some(chat.answer(turn, answer)?.pair?.to_string()),
-        };
-        Some((chat.name.clone(), place))
-    })
-    .await?;
+    let (title, place) = match one {
+        None => (
+            chat::find(c, id, under, |chat| Some(chat.name.clone())).await?,
+            None,
+        ),
+        Some(place) => {
+            chat::given::find(c, who, id, under, place, |chat, answer| {
+                Some((chat.name.clone(), Some(answer.pair?.to_string())))
+            })
+            .await?
+        }
+    };
     let format = match ask.format {
         Format::Docx => "docx",
         Format::Pdf => "pdf",

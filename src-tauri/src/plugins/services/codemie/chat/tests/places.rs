@@ -37,7 +37,7 @@ impl World {
         (s, feed, own)
     }
 
-    fn history(&self, change: impl FnOnce(&mut Vec<Value>)) {
+    pub(super) fn history(&self, change: impl FnOnce(&mut Vec<Value>)) {
         self.set(|k| {
             let history = &mut k.chats.get_mut("c-1").unwrap()["history"];
             change(history.as_array_mut().unwrap());

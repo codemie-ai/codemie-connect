@@ -329,6 +329,7 @@ async fn only_the_window_gets_the_plain_name_of_a_file() {
 #[tokio::test]
 async fn a_rating_goes_to_the_very_answer() {
     let w = World::new().await;
+    w.get("c-1").await;
     let rate = |mark: Value| json!({"chat": "c-1", "turn": 0, "answer": 1, "mark": mark, "comment": "Good"});
     assert_eq!(
         call(&w.env, "chat.rate", rate(json!("up"))).await.unwrap(),

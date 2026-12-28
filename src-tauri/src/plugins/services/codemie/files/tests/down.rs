@@ -748,6 +748,9 @@ async fn a_chat_is_exported_whole_or_one_answer() {
             format!("/v1/conversations/c-1/export?export_format={format}")
         );
     }
+    call(&env, "chat.get", json!({"chat": "c-1"}))
+        .await
+        .unwrap();
     // The server counts the answers of a turn, not the lines of the chat.
     for (turn, answer, place) in [(0, 0, 0), (1, 0, 0), (1, 1, 1)] {
         let args = json!({"format": "pdf", "turn": turn, "answer": answer});
@@ -778,6 +781,51 @@ async fn a_chat_is_exported_whole_or_one_answer() {
     }
     let exports = |r: &Seen| r.path().ends_with("/export");
     assert!(!server.seen()[before..].iter().any(exports));
+}
+
+#[tokio::test]
+async fn the_answer_that_is_exported_is_the_one_that_was_seen() {
+    let of = |id: &str| {
+        json!([
+            {"role": "User", "message": "q", "historyIndex": 0},
+            {"role": "Assistant", "message": "a", "historyIndex": 0, "assistantId": "a-1", "requestId": id},
+        ])
+    };
+    let history = Arc::new(Mutex::new(of("r-1")));
+    let now = history.clone();
+    let server = Server::codemie_with(move |r| match r.path() {
+        "/v1/conversations/c-1" => Answer::json(a_chat(lock(&now).clone())),
+        path if path.ends_with("/export") => Answer::raw(200, "a document"),
+        _ => Answer::error(404, "No such chat"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let folder = env.dir.path().join("saved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let export = async |args: Value| {
+        env.picker.next_save(&folder);
+        call(&env, "chat.export", args).await.map_err(|f| f.code)
+    };
+    let one = json!({"chat": "c-1", "format": "pdf", "turn": 0, "answer": 0});
+    let read = async || {
+        call(&env, "chat.get", json!({"chat": "c-1"}))
+            .await
+            .unwrap()
+    };
+    read().await;
+    assert!(export(one.clone()).await.is_ok());
+    // It is given again in CodeMie's own window.
+    *lock(&history) = of("r-2");
+    let exports = |r: &Seen| r.path().ends_with("/0/export");
+    let count = || server.seen().iter().filter(|r| exports(r)).count();
+    assert_eq!(export(one.clone()).await, Err("not_found"));
+    assert_eq!(count(), 1);
+    // The whole chat is exported as it is there now, whatever that is.
+    let whole = json!({"chat": "c-1", "format": "pdf"});
+    assert!(export(whole).await.is_ok());
+    read().await;
+    assert!(export(one).await.is_ok());
+    assert_eq!(count(), 2);
 }
 
 /// A picture for a message doesn't wait until three long files are saved.

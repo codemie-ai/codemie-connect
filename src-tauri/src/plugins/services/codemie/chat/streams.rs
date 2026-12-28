@@ -88,6 +88,8 @@ struct Run {
     /// The policy that its chat was given while this answer was on its way.
     keeps: Option<Policy>,
     spot: Spot,
+    /// It is over, and what tells the answers of its turn from others.
+    given: Option<given::Marks>,
 }
 
 /// What became of a stop.
@@ -132,6 +134,7 @@ impl Stream {
                 whole: false,
                 keeps: None,
                 spot: Spot::new(&about),
+                given: None,
             }),
             told: Notify::new(),
             about,
@@ -197,8 +200,10 @@ impl Stream {
         }
     }
 
-    /// It is over: `answer` is all of it, and `turn` what the page keeps.
-    fn finish(&self, answer: &Answer, turn: Value) {
+    /// It is over: `answer` is all of it, and `turn` what the page keeps, with these `names`.
+    fn finish(&self, answer: &Answer, turn: &Turn, names: &Names) {
+        lock(&self.run).given = Some(given::marks(turn));
+        let turn = turn.json(names);
         *lock(&self.since) = Instant::now();
         self.change(|live| live.finish(answer, turn));
     }
@@ -249,7 +254,7 @@ impl Stream {
             stored.clone_from(&answer);
         }
         self.name(chat);
-        self.finish(&answer, turn.json(&Names::of(&chat.turns)));
+        self.finish(&answer, &turn, &Names::of(&chat.turns));
         true
     }
 
@@ -264,12 +269,14 @@ impl Stream {
     }
 
     /// Over with an answer that the server doesn't have like this.
-    fn finish_with(&self, answer: Answer) {
+    fn finish_with(&self, mut answer: Answer) {
+        // It can stand there all the same.
+        answer.key = lock(&self.run).spot.key();
         let mut turn = self.about.turn.clone();
         turn.answers.push(answer.clone());
         // The files of earlier turns get their plain names when the chat is read again.
         let names = Names::of(std::slice::from_ref(&turn));
-        self.finish(&answer, turn.json(&names));
+        self.finish(&answer, &turn, &names);
     }
 
     /// This answer as the stored chat has it, which was read as a whole; with its turn.
@@ -843,8 +850,17 @@ pub(super) async fn next(c: &Codemie, plugin: &str, ask: Next) -> Result<Value, 
     match gone {
         Some(why) => Err(Fail::of(why)),
         None => {
-            let news = move || stream.look(|live| live.since(ask.after, ask.epoch, ask.length));
-            apart(size, news).await
+            let own = stream.clone();
+            let news = move || own.look(|live| live.since(ask.after, ask.epoch, ask.length));
+            let news = apart(size, news).await?;
+            // With the end the page gets the turn.
+            let given = lock(&stream.run).given.clone();
+            if let Some(given) = given.filter(|_| !news["turn"].is_null()) {
+                c.held_under(stream.under, |held| {
+                    held.chats.given.note(plugin, &stream.chat, [given]);
+                });
+            }
+            Ok(news)
         }
     }
 }

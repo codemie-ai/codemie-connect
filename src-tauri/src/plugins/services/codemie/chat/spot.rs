@@ -64,6 +64,10 @@ impl Spot {
         Some(own)
     }
 
+    pub fn key(&self) -> Option<String> {
+        self.key.clone()
+    }
+
     pub fn is(&self, key: &Option<String>) -> bool {
         key.is_some() && self.key == *key
     }
