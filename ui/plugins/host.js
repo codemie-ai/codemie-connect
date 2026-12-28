@@ -334,7 +334,7 @@ export function createPluginHost({
   }
 
   /** What a frame asks of the window: its commands, its stored values, and (the frame on screen
-   *  only, after the user's click there) a reveal in Finder or a Claude Code session. */
+   *  only, after the user's click there) a reveal in Finder (File Explorer) or a Claude Code session. */
   function ask(rec, m) {
     if (m.method === 'command') return invoke('plugin_call', { id: rec.id, command: m.command, args: m.args ?? null, ...(m.files ? { files: m.files } : {}) });
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);

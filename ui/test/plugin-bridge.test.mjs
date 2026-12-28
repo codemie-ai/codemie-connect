@@ -439,6 +439,23 @@ test('the shim refuses to run plugin code outside a frame', () => {
   assert.ok(startFrame({ win: framed.win, doc: framed.doc, importClient: () => ({}) }));
 });
 
+test('on Windows a plugin’s frame keeps the browser’s keys quiet, as Connect’s window does', () => {
+  // Whether the browser would do what `key` does in it, and what the page's own listener heard.
+  const press = (windows, key, ctrlKey) => {
+    const framed = frameWindow();
+    startFrame({ win: framed.win, doc: framed.doc, importClient: () => ({}) }, { windows });
+    const heard = [];
+    framed.win.addEventListener('keydown', ev => heard.push(ev.key));
+    const ev = Object.assign(new Event('keydown', { cancelable: true }), { key, ctrlKey });
+    return [framed.win.dispatchEvent(ev), heard.join()];
+  };
+  assert.deepEqual(press(true, 'F5', false), [false, 'F5']);
+  assert.deepEqual(press(true, 'p', true), [false, 'p']);
+  assert.deepEqual(press(true, 'f', true), [false, 'f'], 'the find bar would cover all of Connect');
+  assert.deepEqual(press(true, 'c', true), [true, 'c']);
+  assert.deepEqual(press(false, 'F5', false), [true, 'F5'], 'WebKit has no such keys');
+});
+
 test('a frame that loads again gets a new channel, and the old one goes deaf', async () => {
   const w = await helloLoaded();
   const oldPort = w.shim.state.port;
