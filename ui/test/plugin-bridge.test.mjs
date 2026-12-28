@@ -172,6 +172,22 @@ function wired({ invoke, confirmSkill, codemieDialogs } = {}) {
   return { host, calls, fw, frames, events, clock, doc, win, focused, get shim() { return shim; } };
 }
 
+test('a page opened from its plugin’s card has its own height, not the card’s', async () => {
+  const w = await helloLoaded();
+  // The window draws the page's slot while the card is still what is shown (app.js, `render`).
+  const slot = { style: {}, closest: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: parseInt(slot.style.height, 10) || 600 }) };
+  w.doc.querySelector = () => slot;
+  w.host.show({ id: 'hello', view: 'card' });
+  await settle(30);
+  assert.match(slot.style.height, /^\d+px$/);
+  slot.style.height = '';
+  w.host.place();
+  assert.match(slot.style.height, /^\d+px$/, 'the card’s');
+  w.host.show({ id: 'hello', view: 'activity', activity: 'main', route: '' });
+  assert.equal(slot.style.height, '');
+  assert.equal(w.frames[0].style.height, '600px');
+});
+
 /** A dialog of Connect's over `w`'s window with two fields; the first has the keyboard. `redraw`
  *  puts others in their place; one that is gone, or `off`, can't have the keyboard. */
 function dialogOver(w) {
