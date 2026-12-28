@@ -62,15 +62,18 @@ const RULES: &str = r#"[
 static CLOSED: Mutex<BTreeMap<String, Result<(), Why>>> = Mutex::new(BTreeMap::new());
 static SETTLED: Condvar = Condvar::new();
 
-/// How long a frame's page waits for the rules. They take milliseconds.
-const WAIT: Duration = Duration::from_secs(5);
+/// How long a frame's page waits while nobody has said whether the network is closed. That takes
+/// milliseconds, but on a computer that is busy starting much longer, and a page that was shut
+/// stays shut: nothing opens it again. The window shows an empty page meanwhile.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// Whether the network is closed to the frames of webview `label`, or why not. Waits while that is
 /// being done, so never call it on the main thread, where WebKit does it.
 pub fn closed(label: &str) -> Result<(), Why> {
     closed_within(label, WAIT).unwrap_or_else(|| {
         log(&format!(
-            "a page stays shut in \"{label}\": the rules aren't there yet"
+            "a page stays shut in \"{label}\": after {} s nobody has said whether the network is closed",
+            WAIT.as_secs()
         ));
         Err(NOT_CLOSED)
     })
@@ -305,6 +308,16 @@ mod tests {
         // A new webview under the same label starts over.
         settle("waits", None);
         assert_eq!(closed_within("waits", MOMENT), None);
+    }
+
+    #[test]
+    fn a_late_answer_still_opens_the_page() {
+        settle("late", None);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(5500));
+            settle("late", Some(Ok(())));
+        });
+        assert_eq!(closed("late"), Ok(()));
     }
 
     #[test]
