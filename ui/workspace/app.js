@@ -3912,14 +3912,23 @@ async function boot() {
   if (state.route === 'calendar') await ensureCalendarWindow();
   if (flags.dev) window.__workspace = { store, state, route, render, ensureClaudeChoice, withClaudeChoice, codemie, meetingsUi };
   if (smoke) {
+    const windows = IS_WINDOWS ? await import('../plugins/windows-smoke.js') : null;
+    const look = windows?.picture(invoke);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const frameOf = id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`);
+    const setTheme = theme => mutate('settings_update', { theme });
     const report = await smoke.runMarketSmoke({
+      ...(windows && { themes: ['light', 'dark'], setTheme, look }),
       invoke, market: marketSmoke, runId: flags.plugin_run_id, host: pluginHost, calls: smokeCalls,
       refreshInstalled: async () => { await pluginsUi.loadInstalled(); return state.installedPlugins; },
       reloadPluginsUi: () => pluginsUi.load(),
       uiInstall: true,
-      go: hash => goHash(hash),
-      frameOf: id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`),
+      go: goHash, frameOf,
     });
+    if (windows && !report.error) {
+      for (const theme of ['light', 'dark']) await setTheme(theme).then(() => windows.around({ go: goHash, look, theme, wait }));
+      report.manners = await windows.manners({ invoke, go: goHash, frameOf, calls: smokeCalls, wait }).catch(e => ({ pressed: false, heard: [], wrong: [String(e?.message || e)] }));
+    }
     // Rust writes the verdict and quits.
     return invoke('smoke_plugins_report', { report });
   }

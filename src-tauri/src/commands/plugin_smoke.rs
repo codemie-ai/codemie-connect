@@ -280,6 +280,10 @@ fn verdict(
     if let Some(e) = report.get("error").filter(|e| !e.is_null()) {
         failed.push(format!("the window: {}", text(e)));
     }
+    // On Windows: what the browser would have done with a key pressed in a plugin's page.
+    if let Some(wrong) = report["manners"]["wrong"].as_array() {
+        failed.extend(wrong.iter().map(text));
+    }
     let plugins = report["plugins"].as_array().cloned().unwrap_or_default();
     if plugins.is_empty() {
         failed.push("no plugin was installed".into());
@@ -360,6 +364,21 @@ mod tests {
         (report, loaded, problems)
     }
 
+    /// What `scripts/plugin-pages-windows.ps1` runs the smoke with.
+    #[test]
+    fn the_marketplace_of_test_plugins_offers_what_connect_can_install() {
+        use crate::plugins::{manifest, market};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/test/fixtures/plugins");
+        let offered = market::read_catalog(&root).unwrap().plugins;
+        assert_eq!(offered.len(), 2);
+        for entry in offered {
+            let dir = market::entry_dir(&root, &entry.source).unwrap();
+            let m = manifest::parse_manifest(&dir).unwrap();
+            assert_eq!(entry.id, m.id);
+            manifest::check_compat(&m).unwrap();
+        }
+    }
+
     #[test]
     fn telegram_is_a_known_failure_and_the_rest_pass() {
         let (report, loaded, problems) = published();
@@ -400,6 +419,13 @@ mod tests {
                 Box::new(|r, _, _| {
                     r["plugins"][1]["views"][0]["errors"] =
                         json!(["CSP blocked inline (style-src)"]);
+                }),
+            ),
+            (
+                "the browser was left F5",
+                Box::new(|r, _, _| {
+                    r["manners"] =
+                        json!({"heard": ["F5 (left)"], "wrong": ["the browser was left F5"]});
                 }),
             ),
             (

@@ -1,0 +1,9 @@
+{
+  "name": "fixtures",
+  "owner": "tests",
+  "featured": ["showcase"],
+  "plugins": [
+    { "id": "showcase", "source": "./showcase", "categories": ["test"] },
+    { "id": "hello", "source": "./hello", "categories": ["test"] }
+  ]
+}

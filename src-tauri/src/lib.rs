@@ -413,6 +413,8 @@ pub fn run() {
             commands::smoke_webview2::smoke_webview2,
             commands::smoke_webview2::smoke_devtools,
             commands::smoke_webview2::smoke_popup,
+            commands::smoke_webview2::smoke_keys,
+            commands::smoke_webview2::smoke_picture,
             commands::plugin_smoke::smoke_plugins_state,
             commands::plugin_smoke::smoke_plugins_report,
             commands::status_smoke::smoke_status_facts,

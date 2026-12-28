@@ -153,11 +153,6 @@ pub fn run() -> Option<&'static SmokeRun> {
     PLUGIN_RUN.get()
 }
 
-/// Whether this run is the isolation smoke (DESIGN 7.3).
-pub fn isolation() -> bool {
-    run().is_some() && isolation_asked()
-}
-
 /// Whether Connect was started for the isolation smoke, also before that has begun.
 pub fn isolation_asked() -> bool {
     std::env::var(PLUGIN_SMOKE).is_ok_and(|v| v == "isolation")
