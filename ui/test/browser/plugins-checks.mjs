@@ -4,7 +4,7 @@
 // see plugin widgets and held messages on Today, and turn it off. Both themes; 1440, 1000 and
 // 1680 px. It proves the window's side and the shim in a real browser, not native isolation (the
 // native smoke `CODEMIE_PLUGIN_SMOKE=isolation` does that).
-import { FACTS, ENDLESS, WIDE } from '../codemie-dialog-facts.mjs';
+import { ANSWERS, ENDLESS, LOOKS, WIDE, page as file } from '../codemie-dialog-facts.mjs';
 
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
@@ -839,8 +839,8 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
   };
   /** A question about a mail that is cut short, and `more` other calls. */
   const askTools = (whole, cut, more) => ask('tools', {
-    ...FACTS.tools,
-    calls: [['send_mail', cut], ...Array.from({ length: more }, () => DELETE)].map(([tool, input], call) => ({ call, tool, label: false, helper: null, input, cut: call === 0, tooLong: false, missing: false, script: false })),
+    ...ANSWERS['tools:whole'],
+    calls: [['send_mail', cut], ...Array.from({ length: more }, () => DELETE)].map(([tool, input], call) => ({ ...ANSWERS['tools:whole'].calls[0], call, tool, input, cut: call === 0 })),
   }, { input: whole });
   const refuse = async () => {
     await page.click(`${dialog} [data-refuse]`);
@@ -958,23 +958,24 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     /** Every dialog with this name for all that others name, and the words of Connect's that have to be seen. */
     const dialogs = NAME => {
       const skill = {
-        ...FACTS.skill_update, title: NAME, by: NAME, about: lines(40).slice(0, 1024), reads: paths(20, '~'), readsMore: 30, runs: Array.from({ length: 20 }, () => ({ start: 'x'.repeat(200), left: 900, end: 'y'.repeat(200) })), runsMore: 5,
+        ...ANSWERS.skill_update, title: NAME, by: NAME, about: lines(40).slice(0, 1024), reads: paths(20, '~'), readsMore: 30, runs: Array.from({ length: 20 }, () => ({ start: 'x'.repeat(200), left: 900, end: 'y'.repeat(200) })), runsMore: 5,
         edited: paths(40, 'docs'), aside: paths(40, 'notes'), folders: paths(2, '~/.claude/skills'),
       };
-      const call = { call: 0, tool: 'send_mail', label: false, helper: NAME, input: 'word '.repeat(2000), cut: false, tooLong: false, missing: false, script: false };
+      const call = { ...ANSWERS['tools:whole'].calls[0], helper: NAME, input: 'word '.repeat(2000) };
       return [
-        ['tools', 'tools', { assistant: NAME, chat: NAME, whole: true, later: 'before', calls: [call, { ...call, call: 1 }] }, ['asks for your answer.', 'Calls without a tick are refused', 'Later tools of this answer may run without asking', 'not the stricter one you chose since.']],
-        ['policy', 'policy', { ...FACTS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'The same goes for what later messages bring along: skills, data sources, files, web search, code and making pictures.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
-        ['clear', 'chat_clear', { ...FACTS.chat_clear, name: NAME }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
-        ['delete', 'chat_delete', { ...FACTS.chat_delete, name: NAME }, ['and the chat itself', 'You can’t undo this.']],
-        ['share', 'chat_share', { ...FACTS.chat_share, name: NAME }, ['Whoever has the link', 'with every message that is added later.', 'Connect can’t take the link back.']],
-        ['identity', 'identity', { name: NAME, email: NAME, server: FACTS.identity.server, other: true }, ['This is not the account you used in Connect last time.', 'Go on only if you just signed in with it yourself.', ' on ']],
-        ['sign-out', 'sign_out', { ...FACTS.sign_out, name: NAME }, ['for every plugin that uses CodeMie.']],
+        // The most that it can hold: Rust has either `whole` or `later`.
+        ['tools', 'tools', { ...ANSWERS['tools:whole'], assistant: NAME, chat: NAME, later: 'before', calls: [call, { ...call, call: 1 }] }, ['asks for your answer.', 'Calls without a tick are refused', 'Later tools of this answer may run without asking', 'not the stricter one you chose since.']],
+        ['policy', 'policy', { ...ANSWERS.policy, assistant: NAME, chat: NAME }, ['also one that changes, sends or deletes something.', 'The same goes for what later messages bring along: skills, data sources, files, web search, code and making pictures.', 'It holds for later messages too', 'until you change it, clear the chat or sign out.']],
+        ['clear', 'chat_clear', { ...ANSWERS.chat_clear, name: NAME }, ['in CodeMie too.', 'Newer ones go too.', 'Clearing also takes back each yes', 'You can’t undo this.']],
+        ['delete', 'chat_delete', { ...ANSWERS.chat_delete, name: NAME }, ['and the chat itself', 'You can’t undo this.']],
+        ['share', 'chat_share', { ...ANSWERS.chat_share, name: NAME }, ['Whoever has the link', 'with every message that is added later.', 'Connect can’t take the link back.']],
+        ['identity', 'identity', { ...ANSWERS['identity:other'], name: NAME, email: NAME }, ['This is not the account you used in Connect last time.', 'Go on only if you just signed in with it yourself.', ' on ']],
+        ['sign-out', 'sign_out', { ...ANSWERS.sign_out, name: NAME }, ['for every plugin that uses CodeMie.']],
         ['skill-update', 'skill_update', skill, ['with every right you give the agent.', 'This update changes what the skill tells your agent', 'The author added or changed 2 files that can run.', 'If you type a “!”', 'Claude Code may read 50 files it names',
           'The update deletes 2 files the author removed.', 'The update writes over 80 files of yours. Each is kept', 'It is written to:']],
-        ['assistant-update', 'skill_update', { ...skill, kind: 'assistant', asks: false, runs: [], runsMore: 0, reads: [], readsMore: 0, files: FACTS.skill_update.files.slice(0, 1) }, ['tells your agent', 'Its author can change the assistant later', 'its tools run without asking you.', 'Connect writes one file', 'The update writes over 80 files']],
-        ['skill-remove', 'skill_remove', { ...FACTS.skill_remove, title: NAME, folders: skill.folders, edited: skill.edited, others: skill.aside, more: 70 }, ['It stays in CodeMie.', 'Connect deletes the 3 files it wrote, also what you changed in them. You can’t undo this.', 'They are in each of these folders:']],
-        ['skill-install', 'skill_install', { ...FACTS.skill_install, ...Object.fromEntries(['title', 'by', 'about', 'reads', 'readsMore', 'runs', 'runsMore'].map(key => [key, skill[key]])) }, ['with every right you give the agent.', '1 of its files can run as a program.', 'If you type a “!”', 'Claude Code may read 50 files it names']],
+        ['assistant-update', 'skill_update', { ...skill, kind: 'assistant', asks: false, runs: [], runsMore: 0, reads: [], readsMore: 0, files: ANSWERS.skill_update.files.slice(0, 1) }, ['tells your agent', 'Its author can change the assistant later', 'its tools run without asking you.', 'Connect writes one file', 'The update writes over 80 files']],
+        ['skill-remove', 'skill_remove', { ...ANSWERS.skill_remove, title: NAME, folders: skill.folders, edited: skill.edited, others: skill.aside, more: 70 }, ['It stays in CodeMie.', 'Connect deletes the 3 files it wrote, also what you changed in them. You can’t undo this.', 'They are in each of these folders:']],
+        ['skill-install', 'skill_install', { ...ANSWERS.skill_install, ...Object.fromEntries(['title', 'by', 'about', 'reads', 'readsMore', 'runs', 'runsMore'].map(key => [key, skill[key]])) }, ['with every right you give the agent.', '1 of its files can run as a program.', 'If you type a “!”', 'Claude Code may read 50 files it names']],
       ];
     };
     for (const [long, NAME] of Object.entries({ endless: ENDLESS, wide: WIDE })) for (const [name, kind, facts, words] of dialogs(NAME)) {
@@ -1027,7 +1028,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     assert(page, 'no page from the check before');
     const FOLDERS = ['~/.claude/skills/harbor-review', '~/.copilot/skills/harbor-review'];
     for (const [width, height] of [[1000, 700], [480, 600]]) {
-      await ask('skill_install', FACTS.skill_install, { folders: FOLDERS, takes: null });
+      await ask('skill_install', ANSWERS.skill_install, { folders: FOLDERS, takes: null });
       await page.setViewportSize({ width, height });
       await armed(page);
       // The choices at the lower edge, so that the folders come up below it.
@@ -1071,7 +1072,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
 
   await check(`${theme}: plugins: the install form stands still at its end`, async () => {
     assert(page, 'no page from the check before');
-    const facts = { ...FACTS.skill_install, files: FACTS.skill_install.files.slice(0, 1) };
+    const facts = { ...ANSWERS.skill_install, files: ANSWERS.skill_install.files.slice(0, 1) };
     await ask('skill_install', facts, { folder: '~/code/harbor', folders: ['~/code/harbor/.claude/skills/harbor-review', '~/code/harbor/.copilot/skills/harbor-review'], takes: 'your command /harbor-review' });
     await page.setViewportSize({ width: 1000, height: 560 });
     const drawn = () => page.waitForFunction(() => !document.querySelector('.ws-modal[open] [type=submit]').disabled);
@@ -1113,7 +1114,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     await page.waitForTimeout(2100);
 
     // Somebody who waits and clicks once.
-    await ask('policy', FACTS.policy);
+    await ask('policy', ANSWERS.policy);
     const main = await spot('[type=submit]');
     await armed(page);
     await page.mouse.click(...main);
@@ -1257,8 +1258,7 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     await refuse();
 
     // A file of a skill, its differences, and both of its texts.
-    const file = text => ({ text, from: 0, next: null, size: text.length, odd: false, binary: false });
-    await ask('skill_update', FACTS.skill_update, { now: file(lines(60)), was: file(lines(50)) });
+    await ask('skill_update', ANSWERS.skill_update, { ...LOOKS.one, now: file(lines(60)), was: file(lines(50)) });
     await page.setViewportSize({ width: 480, height: 600 });
     await armed(page);
     assert((await page.locator(`${dialog} .ws-warning`).first().innerText()).includes('changes what the skill tells your agent'), 'nobody says that SKILL.md is another');
