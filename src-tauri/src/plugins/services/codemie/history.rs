@@ -12,6 +12,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod stamp;
+
 /// Turns in one answer of `chat.get`.
 pub(super) const TURNS: usize = 30;
 /// The most of its turns that a page gets at once, in bytes of JSON. Connect's window hands on 16 MB.
@@ -350,6 +352,9 @@ pub(super) struct Answer {
     /// waited changes it. That is the server's number for what was asked, or the question's date from
     /// one that doesn't say it.
     pub key: Option<String>,
+    /// What tells it, as it is stored, from any other that can come to its place. The question's
+    /// date alone doesn't. `None`: it isn't stored.
+    pub stamp: Option<String>,
 }
 
 impl Answer {
@@ -376,6 +381,7 @@ impl Answer {
             asked: asked.clone(),
             raw: String::new(),
             key: None,
+            stamp: None,
         }
     }
 
@@ -386,6 +392,7 @@ impl Answer {
         let running = unended && last;
         let mut steps = Vec::new();
         flat(&e["thoughts"], None, false, &mut steps);
+        let stamp = stamp::stamp(e, question, &steps);
         let waits = last && !running && steps.iter().any(|s| s.state == State::Waiting);
         let state = match &e["status"] {
             _ if running => State::Running,
@@ -431,6 +438,7 @@ impl Answer {
             asked: question.text.clone(),
             raw: question.raw.clone(),
             key: super::text(&e["requestId"]).or(question.date.clone()),
+            stamp: Some(stamp),
         }
     }
 

@@ -69,13 +69,82 @@ async fn what_another_plugin_was_given_counts_for_that_one() {
     assert_eq!(w.rated(), [(json!(5), json!("third"))]);
 }
 
+/// One whose words somebody changes is a new answer to the old question, with its date.
+#[tokio::test]
+async fn an_older_server_tells_answers_to_one_question_apart() {
+    let w = World::new().await;
+    w.set(|k| k.numberless = true);
+    let step = |id: &str| {
+        json!([{"id": id, "author_name": "Search", "author_type": "Tool", "input_text": "tide",
+            "message": "low at noon", "in_progress": false}])
+    };
+    w.store("c-1", json!({"thoughts": step("t-1")}));
+    for other in [
+        json!({"message": "third"}),
+        json!({"assistantId": "a-2"}),
+        json!({"thoughts": step("t-2")}),
+    ] {
+        w.get("c-1").await;
+        call(&w.env, "chat.rate", rate(0, 1)).await.unwrap();
+        w.store("c-1", other.clone());
+        let e = call(&w.env, "chat.rate", rate(0, 1)).await;
+        assert_eq!(e.map_err(|f| f.code), Err("not_found"), "{other}");
+    }
+    assert_eq!(w.rated().len(), 3);
+}
+
+/// What an answer is told by is what the server stored, not what the page shows of it.
+#[tokio::test]
+async fn an_answer_that_is_shown_in_another_way_is_the_same() {
+    for numberless in [false, true] {
+        let w = World::new().await;
+        w.set(|k| k.numberless = numberless);
+        // It waits for the user only while it is the last one.
+        let remark = json!({"id": "m-1", "author_name": "Codemie Thoughts", "author_type": "Tool",
+            "message": "Shall I?", "in_progress": false});
+        let steps = json!([waiting_step("t-1", "Send Mail", "{}"), remark]);
+        w.store("c-1", json!({"message": "", "thoughts": steps}));
+        let of = |now: &Value| now["turns"][0]["answers"][1]["state"].clone();
+        assert_eq!(of(&w.get("c-1").await), "waiting");
+        w.history(|all| all.extend([asks(2, "x"), answers(2, "ok")]));
+        call(&w.env, "chat.rate", rate(0, 1)).await.unwrap();
+        assert_eq!(of(&w.get("c-1").await), "done");
+        // Stored without the words that were heard of it.
+        let (says_so, feed) = feeding();
+        w.next(says_so);
+        let send = json!({"chat": "c-1", "assistant": "a-1", "text": "x"});
+        let s = w.send(send).await;
+        feed.chunks(&[says("m-1", "So far")]);
+        w.hears(&s, |now| now["text"] == "So far").await;
+        call(&w.env, "chat.stop", json!({"chat": "c-1"}))
+            .await
+            .unwrap();
+        drop(feed);
+        let end = w.over(&s).await;
+        assert_eq!(end["turn"]["answers"][0]["text"], "So far");
+        call(&w.env, "chat.rate", rate(3, 0)).await.unwrap();
+        assert_eq!(w.rated().len(), 2, "{numberless}");
+    }
+}
+
 #[tokio::test]
 async fn an_answer_that_was_followed_to_its_end_is_known() {
+    for numberless in [false, true] {
+        followed_to_its_end(numberless).await;
+    }
+}
+
+async fn followed_to_its_end(numberless: bool) {
     let w = World::new().await;
+    w.set(|k| k.numberless = numberless);
     let send = json!({"chat": "c-1", "assistant": "a-1", "text": "x"});
-    w.sends(send.clone()).await;
+    // As it is, with its blanks and a picture's address.
+    let words = "  Here:\n\n![tides](https://files.example.com/tides.png?until=1)\n ";
+    w.next(saying(words));
+    let s = w.send(send.clone()).await;
+    w.over(&s).await;
     call(&w.env, "chat.rate", rate(2, 0)).await.unwrap();
-    assert_eq!(w.rated(), [(json!(7), json!("ok"))]);
+    assert_eq!(w.rated(), [(json!(7), json!(words))]);
     // With the others of its turn, and of no other turn.
     let mut again = send.clone();
     again["turn"] = json!(1);

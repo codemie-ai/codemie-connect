@@ -271,7 +271,7 @@ impl Stream {
     /// Over with an answer that the server doesn't have like this.
     fn finish_with(&self, mut answer: Answer) {
         // It can stand there all the same.
-        answer.key = lock(&self.run).spot.key();
+        answer.stamp = lock(&self.run).spot.stamp();
         let mut turn = self.about.turn.clone();
         turn.answers.push(answer.clone());
         // The files of earlier turns get their plain names when the chat is read again.

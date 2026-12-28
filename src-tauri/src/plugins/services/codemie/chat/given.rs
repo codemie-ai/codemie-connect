@@ -5,13 +5,12 @@
 //! CodeMie's own window. So what is done with one at the server (a rating, a document) is done only
 //! when the answer that stands there now is the one the page was given last.
 use super::*;
-use crate::plugins::services::cas::sha_hex;
 
 /// The most chats that are remembered, each for one plugin.
 const MANY: usize = 50;
 
-/// A turn's index, and what tells its answers from others.
-pub(super) type Marks = (usize, Vec<String>);
+/// A turn's index, and what tells its answers from others (`Answer::stamp`).
+pub(super) type Marks = (usize, Vec<Option<String>>);
 
 /// What the pages were given.
 #[derive(Default)]
@@ -21,7 +20,7 @@ pub(in super::super) struct Given(VecDeque<Pages>);
 struct Pages {
     plugin: String,
     chat: String,
-    turns: HashMap<usize, Vec<String>>,
+    turns: HashMap<usize, Vec<Option<String>>>,
 }
 
 impl Given {
@@ -46,18 +45,14 @@ impl Given {
         let mut all = self.0.iter();
         let pages = all.find(|p| p.plugin == plugin && p.chat == chat);
         let turn = pages.and_then(|p| p.turns.get(&turn));
-        turn.and_then(|t| t.get(number)) == Some(&mark(now))
+        let given = turn.and_then(|t| t.get(number)?.as_ref());
+        given.is_some() && given == now.stamp.as_ref()
     }
 }
 
 pub(super) fn marks(turn: &Turn) -> Marks {
-    (turn.index, turn.answers.iter().map(mark).collect())
-}
-
-/// An old server says nothing that tells an answer from others: then its words do.
-fn mark(answer: &Answer) -> String {
-    let own = answer.key.as_deref().unwrap_or(&answer.text);
-    sha_hex(own.as_bytes())
+    let stamps = turn.answers.iter().map(|a| a.stamp.clone());
+    (turn.index, stamps.collect())
 }
 
 /// Something of the answer that a page names by its turn and number, in the chat as it is now.

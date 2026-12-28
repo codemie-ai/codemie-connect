@@ -20,6 +20,8 @@ pub(super) struct Spot {
     before: Vec<String>,
     /// Its own one, once it was seen.
     key: Option<String>,
+    /// `Answer::stamp`, as it was stored when it was seen last.
+    stamp: Option<String>,
 }
 
 impl Spot {
@@ -30,6 +32,7 @@ impl Spot {
             raw: sha_hex(history::html(&about.asked).as_bytes()),
             before: keys(&about.turn),
             key: about.key.clone(),
+            stamp: None,
         }
     }
 
@@ -39,6 +42,7 @@ impl Spot {
         self.asked = sha_hex(asked.as_bytes());
         self.before = keys(turn);
         self.before.extend(self.key.take());
+        self.stamp = None;
     }
 
     /// This answer in its chat, with its turn. `None`: it isn't there, or nobody can say which it is.
@@ -61,11 +65,12 @@ impl Spot {
     pub fn find<'a>(&mut self, chat: &'a Chat) -> Option<(&'a Turn, &'a Answer)> {
         let own = self.look(chat)?;
         self.key.clone_from(&own.1.key);
+        self.stamp.clone_from(&own.1.stamp);
         Some(own)
     }
 
-    pub fn key(&self) -> Option<String> {
-        self.key.clone()
+    pub fn stamp(&self) -> Option<String> {
+        self.stamp.clone()
     }
 
     pub fn is(&self, key: &Option<String>) -> bool {
