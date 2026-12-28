@@ -387,6 +387,7 @@ async fn read(c: &Codemie, id: &str, under: u64) -> Result<Arc<Chat>, Fail> {
     let mut held = c.held();
     if held.generation == under {
         held.chats.histories.keep(&chat, began);
+        c.chat_is(&mut held, id, strictly(&chat.policy));
     }
     Ok(chat)
 }
@@ -664,6 +665,7 @@ async fn keep(c: &Codemie, chat: &str, under: u64, policy: Policy) -> Result<(),
             "CodeMie didn't save that this chat asks before tools run",
         ));
     }
+    c.held_under(under, |held| c.chat_is(held, chat, policy));
     Ok(())
 }
 

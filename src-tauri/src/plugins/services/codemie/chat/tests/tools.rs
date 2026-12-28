@@ -524,6 +524,27 @@ async fn the_whole_chat_stops_when_the_assistant_gets_stricter() {
     assert_eq!((&now["state"], w.decisions().len()), (&json!("waiting"), 1));
 }
 
+/// A chat that was strict for a while, in which nobody let all tools run again.
+#[tokio::test]
+async fn a_yes_that_ended_does_not_come_back_under_an_answer() {
+    let w = World::new().await;
+    let s = w
+        .paused(text("c-1"), &[("t-1", "Create Issue", "{}")])
+        .await;
+    let (says, feed) = feeding();
+    w.next(says);
+    w.allow_all(true).await;
+    w.chat_wants(json!("ask_for_approval"));
+    w.get("c-1").await;
+    w.chat_wants(json!(null));
+    let step = waiting_step("t-2", "Send Mail", "{}");
+    w.store("c-1", json!({"inProgress": false, "thoughts": [step]}));
+    feed.chunks(&[json!({"thought": step, "last": true})]);
+    drop(feed);
+    let now = w.follow(&s, &OVER).await;
+    assert_eq!((&now["state"], w.decisions().len()), (&json!("waiting"), 1));
+}
+
 #[tokio::test]
 async fn the_users_auto_holds_for_that_chat_and_assistant_only() {
     let w = World::new().await;

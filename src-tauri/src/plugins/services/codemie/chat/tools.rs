@@ -5,7 +5,8 @@
 //! - *These calls may run*: `review` has it.
 //! - *All tools may run in this chat with this assistant* (`Choice`), kept in
 //!   `<private>/codemie/tools.json` until the account signs out or the plugin goes that asked. It
-//!   holds as long as nobody made the chat or the assistant stricter since.
+//!   ends for good once the chat or the assistant is stricter than it was then: when Connect makes
+//!   the chat so, and when it reads that somebody did.
 //!
 //! Where nobody can hold tools back a message goes all the same: that some run unasked is what the
 //! plugin was given, and its pages show where. Everything else follows from the server's word, read
@@ -41,8 +42,8 @@ pub(super) struct Choice {
     pub chat: String,
     pub assistant: String,
     pub policy: Policy,
-    /// What the chat and the assistant had then. When one of them is stricter now, somebody made
-    /// it so since, and that counts.
+    /// What the chat and the assistant had then. Once one of them is stricter this choice goes, and
+    /// it doesn't come back when that is less strict again.
     pub over: (Policy, Policy),
 }
 
@@ -214,22 +215,34 @@ impl Codemie {
     /// The plugin is gone, and with it all that the user said in its dialogs: another one may come
     /// by its name.
     pub(in super::super) fn forget_plugin(&self, plugin: &str) {
-        let mut held = self.held();
-        let others = |all: &mut Vec<Choice>| all.retain(|c| c.plugin != plugin);
-        if self.choose(&mut held, others).is_err() {
-            // Better none than one too many.
-            others(&mut held.chats.tools.chosen);
-            let _ = self.forget_tools();
-        }
+        self.end_choices(&mut self.held(), |c| c.plugin == plugin);
     }
 
     /// The chat is gone, or all that was said in it.
     pub(super) fn forget_choices(&self, held: &mut Held, chat: &str) {
         held.chats.tools.stopped.remove(chat);
-        let others = |all: &mut Vec<Choice>| all.retain(|c| c.chat != chat);
+        self.end_choices(held, |c| c.chat == chat);
+    }
+
+    /// The chat has this policy now, for all who answer there.
+    pub(super) fn chat_is(&self, held: &mut Held, chat: &str, policy: Policy) {
+        self.end_choices(held, |c| c.chat == chat && c.over.0 < policy);
+    }
+
+    /// The assistant's author wants this now, in every chat.
+    fn assistant_is(&self, held: &mut Held, assistant: &str, own: Policy) {
+        self.end_choices(held, |c| c.assistant == assistant && c.over.1 < own);
+    }
+
+    /// Takes choices out for good. Most reads find none, and nothing is written then.
+    fn end_choices(&self, held: &mut Held, ends: impl Fn(&Choice) -> bool) {
+        if !self.choices(held).chosen.iter().any(&ends) {
+            return;
+        }
+        let others = |all: &mut Vec<Choice>| all.retain(|c| !ends(c));
         if self.choose(held, others).is_err() {
+            // Better none than one too many.
             others(&mut held.chats.tools.chosen);
-            // As above.
             let _ = self.forget_tools();
         }
     }
@@ -252,17 +265,16 @@ pub(super) fn wanted(
     assistant: &str,
     own: Policy,
 ) -> Policy {
-    let chosen = chat.and_then(|chat| {
-        let mut held = c.held();
-        if held.generation != under {
-            return None;
-        }
-        let mut all = c.choices(&mut held).chosen.iter();
+    let mut chosen = None;
+    c.held_under(under, |held| {
+        c.assistant_is(held, assistant, own);
+        let Some(chat) = chat else { return };
         let of = (plugin, chat.id.as_str(), assistant);
         let is = |c: &&Choice| (c.plugin.as_str(), c.chat.as_str(), c.assistant.as_str()) == of;
-        let one = all.find(is)?;
-        let holds = strictly(&chat.policy) <= one.over.0 && own <= one.over.1;
-        holds.then_some(one.policy)
+        let one = c.choices(held).chosen.iter().find(is);
+        // The choice can be newer than what was read of the chat.
+        let one = one.filter(|one| strictly(&chat.policy) <= one.over.0);
+        chosen = one.map(|one| one.policy);
     });
     chosen.unwrap_or_else(|| usual(chat, own))
 }
