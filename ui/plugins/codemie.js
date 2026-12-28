@@ -13,6 +13,13 @@ export const MAX_CALLS = 32;
  *  page can't ask until they give in. It fails as `busy`, with words the page can show: a page says
  *  nothing about `cancelled`, and to somebody who closed the dialog by mistake its button looked dead. */
 const AGAIN_MS = 2000;
+/** The calls that need the plugin on screen, as `OPS` in mod.rs has them; Rust refuses them else. */
+export const NEEDS_PAGE = new Set([
+  'account.signIn', 'account.signOut', 'assistants.icon', 'assistants.favorite',
+  'chat.newFolder', 'chat.send', 'chat.review', 'chat.deny', 'chat.policy', 'chat.rename', 'chat.pin', 'chat.move', 'chat.rate', 'chat.clear', 'chat.remove', 'chat.share', 'chat.export',
+  'files.pick', 'files.upload', 'files.paste', 'files.diagram', 'files.save',
+  'skills.favorite', 'skills.install', 'skills.update', 'skills.remove', 'skills.reveal',
+]);
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
@@ -40,14 +47,21 @@ export function createCodemieBridge({ send, dialogs, now = () => Date.now() }) {
   };
 
   /** Runs `op` for the frame `rec`; `onScreen()` is what the window itself sees now, and `isThere()`
-   *  whether the user is still on the page the call came from. */
-  async function call(rec, op, args, onScreen, isThere = onScreen) {
+   *  whether the user is still on the page the call came from. `covered()`: null, or a promise that
+   *  ends with what lies over the page now. */
+  async function call(rec, op, args, onScreen, { isThere = onScreen, covered = () => null } = {}) {
     const frame = stateOf(rec);
     if (frame.calls >= MAX_CALLS) throw failure('limit', 'Too many CodeMie calls at once.');
     frame.calls++;
     const { signal } = frame.page;
     try {
       await start();
+      // Under a dialog nobody could ask for this. It may be a message whose files took a while, or what
+      // comes after a dialog that is just closing: it waits, and isn't refused.
+      for (let over; NEEDS_PAGE.has(op) && (over = covered());) {
+        await over;
+        if (signal.aborted) throw failure('cancelled', 'Cancelled');
+      }
       let reply = await send('frame_codemie', { id: rec.id, op, args, onScreen: onScreen() });
       // Rust may have taken seconds: a user who left the page meanwhile is asked nothing over another
       // one. One who only scrolled the button away still waits for the question.

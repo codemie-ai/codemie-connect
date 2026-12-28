@@ -21,8 +21,9 @@
 // - A frame's CodeMie calls go out with its id and with whether it is on screen, where a sheet it
 //   opened on its own doesn't count. A call's first dialog opens only while the user is still on
 //   the page the call came from. The dialogs and tokens stay here (codemie.js).
-// - On screen is what the user can see: not a card that is scrolled out of view, nor a page the
-//   window has no place for.
+// - On screen is what the user can see and reach: not a card that is scrolled out of view, nor a page
+//   the window has no place for, nor one under a dialog or setup sheet of Connect's. Under such a one
+//   a CodeMie call waits; what a frame does on a click there is refused.
 import { V, checkFromFrame, checkFromWindow, errorOf } from './frame/messages.js';
 import { createCodemieBridge } from './codemie.js';
 
@@ -121,6 +122,9 @@ export function createPluginHost({
   let watch = 0;
   /** The dialog had the keyboard since a frame last took it. */
   let had = true;
+  /** While there is a dialog: a promise that ends when there is none any more, and what ends it. */
+  let over = null;
+  let uncover = null;
 
   function mount(container) {
     layer = doc.createElement('div');
@@ -249,6 +253,11 @@ export function createPluginHost({
     dialog = next || null;
     if (dialog !== was) field = dialog?.contains(doc.activeElement) ? doc.activeElement : null;
     if (!dialog === !was) return;
+    if (dialog) over = new Promise(resolve => { uncover = resolve; });
+    else {
+      over = null;
+      uncover();
+    }
     had = true;
     for (const rec of frames.values()) {
       rec.grabs = 0;
@@ -341,10 +350,12 @@ export function createPluginHost({
     if (m.method === 'storage') return invoke('plugins_request', { op: 'client_storage', data: { id: rec.id, items: m.items } }).then(() => null);
     if (m.method === 'codemie') {
       const isThere = () => rec.shown || rec.sheetAsked;
-      return codemie.call(rec, m.op, m.args, () => isSeen(rec) && isThere(), isThere);
+      const isOpen = () => isSeen(rec) && isThere();
+      return codemie.call(rec, m.op, m.args, () => isOpen() && !over, { isThere, covered: () => (isOpen() ? over : null) });
     }
-    if (!onScreen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
+    if (!isOpen(rec)) return Promise.reject(Object.assign(new Error('Only the page on screen can do that.'), { code: 'permission' }));
     if (m.method === 'skill') return skill(rec, m);
+    if (over) return Promise.reject(Object.assign(new Error('Something of Connect’s is open over this page. Close it, then try again.'), { code: 'busy' }));
     if (m.method === 'session') {
       return invoke('plugins_request', { op: 'frame_session', data: { id: rec.id, folder: m.folder, path: m.path, mode: m.mode, profile: m.profile } });
     }
@@ -354,12 +365,14 @@ export function createPluginHost({
   /** A skill in the user's own Claude Code, after Connect's own confirmation: what it adds (its
    *  name, description and place, checked in Rust), or what it takes out. */
   async function skill(rec, m) {
+    const busy = () => Object.assign(new Error(`Connect couldn’t ask you about /${m.name}: another question is open. Answer it, then try again.`), { code: 'busy' });
+    if (over) throw busy();
     const data = { id: rec.id, name: m.name, md: m.md };
     const shown = m.op === 'install'
       ? await invoke('plugins_request', { op: 'frame_skill_check', data })
       : { name: m.name, path: `~/.claude/skills/${m.name}/SKILL.md` };
     const yes = await confirmSkill({ op: m.op, plugin: rec.name, ...shown });
-    if (yes === null) throw Object.assign(new Error(`Connect couldn’t ask you about /${m.name}: another question is open. Answer it, then try again.`), { code: 'busy' });
+    if (yes === null) throw busy();
     if (!yes) throw Object.assign(new Error(m.op === 'install' ? `You chose not to add /${m.name}.` : `You chose to keep /${m.name}.`), { code: 'cancelled' });
     return invoke('plugins_request', { op: m.op === 'install' ? 'frame_skill_install' : 'frame_skill_remove', data });
   }
@@ -382,8 +395,10 @@ export function createPluginHost({
 
   /** Whether `place()` found something of the frame in sight. */
   const isSeen = rec => !!rec.el && !rec.el.hidden;
-  /** The frame on screen: its page, or its sheet over the window. */
-  const onScreen = rec => isSeen(rec) && (rec.shown || rec.sheet);
+  /** Its page, or its sheet over the window, is in sight. */
+  const isOpen = rec => isSeen(rec) && (rec.shown || rec.sheet);
+  /** The frame on screen: in sight, with nothing of Connect's over it. */
+  const onScreen = rec => isOpen(rec) && !over;
   /** The frame of the page the user is on, or one whose palette entry or ⋯ item the window ran just
    *  now, may lead the window and say something. It needn't be in sight: a card scrolled away says
    *  how something ended, and a page that is no more leads to another. */
@@ -581,7 +596,7 @@ export function createPluginHost({
    *  `onFileDrop`. Any other frame gets none. */
   function dropFiles(id, files) {
     const rec = frames.get(id);
-    if (!rec?.shown || !isSeen(rec) || target?.view !== 'activity' || !Array.isArray(files) || !files.length) return false;
+    if (!rec?.shown || !onScreen(rec) || target?.view !== 'activity' || !Array.isArray(files) || !files.length) return false;
     send(rec, { kind: 'event', type: 'files', files: files.map(f => ({ file: String(f.file), name: String(f.name), size: Number(f.size) || 0 })) });
     return true;
   }

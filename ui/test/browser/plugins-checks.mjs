@@ -1205,9 +1205,39 @@ async function codemieChecks({ open, check, assert, shot, armed, theme }) {
     await count(0);
     await said([++codemie, skill], 'the one on screen');
 
-    // CodeMie's may come over another: a double click on it is no yes to the one below.
+    // Nor does one that the page asks for only now: it waits until the other is answered.
     await frame.locator('[data-hello-twice=skill]').click();
+    await count(1);
+    await page.waitForTimeout(600);
+    await count(1);
+    assert((await page.locator(dialog).innerText()).includes('/hello-notes'), 'CodeMie’s question is over the skill’s');
+    await armed(page);
+    await page.mouse.click(...await spot('[type=submit]'));
+    await page.waitForFunction(() => document.querySelector('.ws-modal[open]')?.innerText.includes('Let all tools run'));
+    await said([codemie, ++skill], 'the skill, then CodeMie');
+    await armed(page);
+    await page.mouse.click(...await spot('[type=submit]'));
+    await count(0);
+    await said([++codemie, skill], 'CodeMie’s question after the skill’s');
+    // The same under a box that Connect opens by itself, with a call made in the page meanwhile.
+    await page.evaluate(() => window.__emitNative('plugins:ask-address', { ask: 'a-0', plugin: 'Hello' }));
+    await count(1);
+    await frame.locator('[data-hello-review]').evaluate(el => el.click());
+    await page.waitForTimeout(300);
+    await count(1);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.ws-modal[open]')?.innerText.includes('Let all tools run'));
+    await armed(page);
+    await page.mouse.click(...await spot('[type=submit]'));
+    await count(0);
+    await said([++codemie, skill], 'CodeMie’s question after Connect’s box');
+
+    // CodeMie's may still come over another that opened while Rust was at it: a double click on it is
+    // no yes to the one below.
+    await page.evaluate(() => { window.__codemieSlow = 700; });
+    await frame.locator('[data-hello-twice=review]').click();
     await count(2);
+    await page.evaluate(() => { window.__codemieSlow = 0; });
     await armed(page);
     const [below, above] = await page.evaluate(() => [...document.querySelectorAll('.ws-modal[open] [type=submit]')].map(el => {
       const r = el.getBoundingClientRect();

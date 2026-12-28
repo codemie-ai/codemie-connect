@@ -3,7 +3,8 @@
 // are stand-ins; the other dialogs have files of their own (plugin-codemie-*.test.mjs); the bridge's own tests (plugin-bridge.test.mjs) cover the way through the frame.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCodemieBridge, MAX_CALLS } from '../plugins/codemie.js';
+import { readFileSync } from 'node:fs';
+import { createCodemieBridge, MAX_CALLS, NEEDS_PAGE } from '../plugins/codemie.js';
 import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { shown } from '../plugins/codemie-text.js';
 import { facts as real } from './codemie-dialog-facts.mjs';
@@ -54,6 +55,14 @@ test('a_call_goes_to_rust_with_the_frames_own_id', async () => {
     ['frame_codemie', { id: 'harbor', op: 'account.get', args: { id: 'other' }, onScreen: false }],
     ['frame_codemie', { id: 'harbor', op: 'account.get', args: {}, onScreen: true }],
   ]);
+});
+
+test('the_window_and_rust_agree_which_calls_need_the_page_on_screen', () => {
+  const rust = readFileSync(new URL('../../src-tauri/src/plugins/services/codemie/mod.rs', import.meta.url), 'utf8');
+  const [, ops] = rust.match(/\nconst OPS: &\[Op\] = &\[\n([^]*?)\n\];/);
+  const rows = [...ops.matchAll(/^ {4}op\("([\w.]+)", .+, (true|false)\),$/gm)];
+  assert.equal(rows.length, ops.match(/\bop\(/g).length);
+  assert.deepEqual([...NEEDS_PAGE].sort(), rows.filter(([, , needs]) => needs === 'true').map(([, name]) => name).sort());
 });
 
 test('a_dialog_shows_rusts_facts_and_its_choice_goes_back_with_the_token', async () => {

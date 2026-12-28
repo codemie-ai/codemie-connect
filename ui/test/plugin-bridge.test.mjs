@@ -1047,11 +1047,25 @@ test('what_a_frame_does_on_a_click_there_it_does_only_where_somebody_could_click
   assert.deepEqual(await tries(), { links: 0, copies: 0, refused: ['permission', 'permission'], asked: [], files: false });
   assert.deepEqual(w.events.notices, ['Only the page on screen can do that.']);
   // The user is on its page all the same: it says how something ended, and leads from one of its pages to another.
-  ctx.ui.notice('Signed out.');
-  ctx.go('home', { replace: true });
-  await settle(30);
-  assert.equal(w.events.notices.at(-1), 'Signed out.');
-  assert.deepEqual(w.events.go, ['#/p/hello/home']);
+  const says = async words => {
+    ctx.ui.notice(words);
+    ctx.go('home', { replace: true });
+    await settle(30);
+    assert.equal(w.events.notices.at(-1), words);
+    assert.equal(w.events.go.pop(), '#/p/hello/home');
+  };
+  await says('Signed out.');
+  // Nor could anybody click there under a dialog of Connect's, or its setup sheet.
+  w.doc.slot.at = [0, 0];
+  w.host.place();
+  w.host.cover(dialogOver(w));
+  w.events.notices.length = 0;
+  assert.deepEqual(await tries(), { links: 0, copies: 0, refused: ['busy', 'busy'], asked: [], files: false });
+  assert.deepEqual(w.events.notices, ['Something of Connect’s is open over this page. Close it, then try again.']);
+  await assert.rejects(ctx.claude.installSkill('twin-me', 'x'), /^Error: Connect couldn’t ask you about \/twin-me: another question is open\. Answer it, then try again\.$/);
+  await says('Saved.');
+  w.host.cover(null);
+  assert.deepEqual(await tries(), { links: 1, copies: 1, refused: ['cancelled'], asked: ['frame_reveal', 'frame_skill_check', 'frame_session'], files: true });
 });
 
 test('files_handed_to_the_page_go_with_a_call_by_their_ids', async () => {
@@ -1493,6 +1507,126 @@ test('a_frame_that_nobody_sees_is_not_on_screen_for_codemie', async () => {
   w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' });
   await settle(20);
   assert.equal(await onScreen(), true);
+});
+
+test('a_codemie_call_that_needs_the_page_waits_while_something_of_connects_lies_over_it', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  const { slot } = w.doc;
+  const page = () => w.host.show({ id: 'hello', view: 'activity', activity: 'hello', route: '' });
+  const sent = () => w.asked.splice(0).map(([, d]) => [d.op, d.onScreen]);
+  /** Calls `op`; what came of it is in `it.value` or `it.code` by then. */
+  const call = async op => {
+    const it = {};
+    w.shim.ctx.codemie.call(op).then(value => { it.value = value; }, e => { it.code = e.code; });
+    await settle(20);
+    return it;
+  };
+  page();
+  w.host.cover(dialogOver(w));
+  const first = await call('chat.send');
+  const second = await call('chat.rename');
+  assert.deepEqual([first, second, sent()], [{}, {}, []], 'nobody could have asked for them');
+  // What only reads goes on, and an answer comes in under a dialog as well.
+  assert.deepEqual([(await call('chat.next')).value, sent()], [false, [['chat.next', false]]]);
+  // Another one on top, and one under it: still covered.
+  w.host.cover(dialogOver(w));
+  await settle(20);
+  assert.deepEqual(sent(), []);
+  // One goes and another comes in the same moment.
+  w.host.cover(null);
+  w.host.cover(dialogOver(w));
+  await settle(20);
+  assert.deepEqual(sent(), []);
+  w.host.cover(null);
+  await settle(20);
+  assert.deepEqual([first.value, second.value, sent()], [true, true, [['chat.send', true], ['chat.rename', true]]], 'in their order');
+  // The user left the page meanwhile: Rust refuses it, and the page says so and keeps the text.
+  for (const leave of [() => w.host.show(null), () => { slot.at = [0, 400]; w.host.place(); }]) {
+    w.host.cover(dialogOver(w));
+    const left = await call('chat.send');
+    leave();
+    w.host.cover(null);
+    await settle(20);
+    assert.deepEqual([left.value, sent()], [false, [['chat.send', false]]]);
+    slot.at = [0, 0];
+    page();
+  }
+  // Nobody sees the page anyway: that is no reason to wait.
+  w.host.show(null);
+  w.host.cover(dialogOver(w));
+  assert.deepEqual([(await call('chat.send')).value, sent()], [false, [['chat.send', false]]]);
+  // A sheet the user asked for lies under Connect's dialogs too; by itself it covers nothing.
+  w.host.cover(null);
+  w.host.runPalette('hello', 0);
+  w.shim.ctx.ui.sheet('<p>x</p>', { label: 'X' });
+  await settle(20);
+  assert.equal((await call('chat.send')).value, true);
+  w.host.cover(dialogOver(w));
+  const under = await call('chat.send');
+  assert.deepEqual(under, {});
+  w.host.cover(null);
+  await settle(20);
+  assert.equal(under.value, true);
+  // The page that waits goes, or loads again: its call is never made.
+  sent();
+  w.host.cover(dialogOver(w));
+  await call('chat.send');
+  w.frames[0].load();
+  await settle(60);
+  w.host.cover(null);
+  await settle(20);
+  assert.deepEqual(sent(), []);
+});
+
+test('a_palette_entry_that_starts_something_in_the_plugins_page_does_so', async () => {
+  const w = await codemieLoaded({ codemie: async (op, data) => ({ value: data.onScreen }) });
+  const { ctx } = w.shim;
+  const got = [];
+  ctx.palette.add({ label: 'New folder', run: async () => { ctx.go('home'); await settle(30); got.push(await ctx.codemie.call('chat.newFolder')); } });
+  await settle(30);
+  for (const over of [null, dialogOver(w)]) {
+    w.host.show(null);
+    w.host.cover(over);
+    // After hello's own entry.
+    w.host.runPalette('hello', 1);
+    await settle(10);
+    assert.equal(w.events.go.pop(), '#/p/hello/home');
+    w.host.show({ id: 'hello', view: 'activity', activity: 'home', route: '' });
+    await settle(60);
+    if (over) assert.deepEqual(got, [], 'after the dialog');
+    w.host.cover(null);
+    await settle(20);
+    assert.deepEqual(got.splice(0), [true]);
+  }
+});
+
+test('the_questions_of_a_codemie_call_cover_the_page_and_go_on_and_the_call_after_them_waits_for_their_end', async () => {
+  const log = [];
+  let top = null;
+  const w = await codemieLoaded({
+    codemie: async (op, { op: name, token, choice, onScreen }) => {
+      log.push(name ? `${name} ${onScreen}` : `${token} ${choice}`);
+      if (name === 'account.signIn') return { confirm: { token: 'first', kind: 'sign_in', facts: {} } };
+      if (token === 'first') return { confirm: { token: 'next', kind: 'identity', facts: {} } };
+      return { value: 'done' };
+    },
+    // Connect's window: a dialog that has given its answer is gone a moment later.
+    codemieDialogs: {
+      open: async kind => {
+        log.push(`asks ${kind}`);
+        const mine = top = dialogOver(w);
+        w.host.cover(mine);
+        setTimeout(() => { if (top === mine) { log.push('gone'); w.host.cover(null); } }, 30);
+        return true;
+      },
+    },
+  });
+  w.host.show({ id: 'hello', view: 'card' });
+  const { codemie } = w.shim.ctx;
+  assert.equal(await codemie.call('account.signIn'), 'done');
+  assert.equal(await codemie.call('assistants.icon'), 'done');
+  assert.deepEqual(log.filter(x => x !== 'gone'), ['account.signIn true', 'asks sign_in', 'first true', 'asks identity', 'next true', 'assistants.icon true']);
+  assert.equal(log.at(-2), 'gone');
 });
 
 test('a_sheet_counts_for_codemie_only_when_the_user_asked_for_it', async () => {

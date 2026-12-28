@@ -1652,14 +1652,14 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     // `ctx.codemie`: any call finds two tools that wait for a yes, the second one cut short (Rust's
     // own answer with these two calls), or what a check put into `__codemieAsk` (`{kind, facts}`); a
     // look at more of it gives `__codemieLook`, after `__codemieWait` ms. As Rust does, it refuses a
-    // plugin that isn't on screen.
+    // plugin that isn't on screen. Its question comes after `__codemieSlow` ms.
     // `__codemieSent` records what the window asked and sent back.
     frame_codemie_start: () => null,
-    frame_codemie: d => (!d.onScreen ? fail('permission', 'Hello can do this only while its page is open') : { confirm: { token: 't-1', ...(window.__codemieAsk || { kind: 'tools', facts: {
+    frame_codemie: d => (!d.onScreen ? fail('permission', 'Hello can do this only while its page is open') : sleep(window.__codemieSlow || 0).then(() => ({ confirm: { token: 't-1', ...(window.__codemieAsk || { kind: 'tools', facts: {
       ...pluginInit.codemieTools, plugin: 'Hello',
       calls: [['delete_branch', '{\n  "name": "harbor <b>old</b>"\n}', false], ['send_mail', codemieMail.slice(0, 2000), true]]
         .map(([tool, input, cut], call) => ({ ...pluginInit.codemieTools.calls[0], call, tool, input, cut })),
-    } }) } }),
+    } }) } }))),
     frame_codemie_peek: async d => { window.__codemieSent.push(['peek', clone(d)]); await sleep(window.__codemieWait || 0); return { value: window.__codemieLook || { input: codemieMail } }; },
     frame_codemie_answer: d => {
       window.__codemieSent.push(['answer', clone(d)]);
