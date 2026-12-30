@@ -13,7 +13,7 @@ export async function runIsolationSmoke(invoke, { runId, doc = document } = {}) 
   try {
     report = await probe(invoke, doc, runId);
   } catch (e) {
-    report = { error: String((e && e.message) || e) };
+    report = { error: String((e && e.message) || e), ...(e?.observed && { observed: e.observed }) };
   }
   let result;
   try {
@@ -45,6 +45,20 @@ export function networkVerdict({ before, frames, main, tried }) {
   };
 }
 
+/** Has `frame` say why Connect gave it no page, as the window asks a plugin's (src-tauri/src/frame_shut.html).
+ *  The probe's own page doesn't answer. */
+export function whenShut(frame, tell) {
+  frame.addEventListener('load', () => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      if (data?.type !== 'error') return;
+      port1.close();
+      tell(String(data.message));
+    };
+    frame.contentWindow.postMessage({ type: 'connect' }, '*', [port2]);
+  });
+}
+
 async function probe(invoke, doc, runId) {
   const startPage = location.href;
   const before = await invoke('smoke_network', { control: false });
@@ -58,6 +72,14 @@ async function probe(invoke, doc, runId) {
       window.removeEventListener('message', onMessage);
       clearTimeout(timer);
       resolve(event);
+    });
+    // What the window itself reaches then says whether that was right.
+    whenShut(frame, async why => {
+      clearTimeout(timer);
+      const mainTried = tryNetwork(before.ports.main, doc);
+      await settle(NAVIGATION_SETTLE_MS);
+      const main = await invoke('smoke_network', { control: false });
+      reject(Object.assign(new Error(`the page stayed shut: ${why}`), { observed: { listener: { before, main, mainTried } } }));
     });
   });
   doc.body.append(frame);
