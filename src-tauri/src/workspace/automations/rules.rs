@@ -1313,10 +1313,10 @@ fn active_calendar_event(e: &Record) -> bool {
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    d["allDay"] != true && d["cancelled"] != true && !declined
+    d["allDay"] != true && d["showAs"] != "oof" && d["cancelled"] != true && !declined
 }
 
-/// Calendar events whose start falls in `(now, now + max_lead_secs]`: not all-day, cancelled or declined.
+/// Calendar events whose start falls in `(now, now + max_lead_secs]`: not all-day, out of office, cancelled or declined.
 pub fn upcoming_meetings(
     events: &[Record],
     now: i64,
@@ -1337,8 +1337,8 @@ pub fn upcoming_meetings(
         .collect()
 }
 
-/// Calendar events whose end passed in `(last_check, now]`: not all-day, not cancelled and not
-/// declined.
+/// Calendar events whose end passed in `(last_check, now]`: not all-day, out of office, cancelled
+/// or declined.
 pub fn ended_meetings(events: &[Record], last_check: i64, now: i64) -> Vec<MeetingIn> {
     events
         .iter()
@@ -1624,6 +1624,24 @@ mod tests {
             due(&a, yesterday, ts("2026-03-24T08:00:00Z"), "UTC", open),
             Due::No
         );
+    }
+
+    #[test]
+    fn leave_neither_starts_nor_ends_as_a_meeting() {
+        let leave = Record {
+            id: "leave".into(),
+            kind: "event".into(),
+            connection_id: Some("c".into()),
+            workspace_id: None,
+            source: "calendar:x".into(),
+            revision: "r".into(),
+            updated_at: 0,
+            data: serde_json::json!({"title":"Vacation","start":"2026-11-16T07:00:00Z","end":"2026-11-16T16:00:00Z","showAs":"oof"}),
+        };
+        let start = crate::workspace::graph::timestamp("2026-11-16T07:00:00Z");
+        let events = [leave];
+        assert!(upcoming_meetings(&events, start - 60, 600).is_empty());
+        assert!(ended_meetings(&events, start, start + 86_400).is_empty());
     }
 
     #[test]

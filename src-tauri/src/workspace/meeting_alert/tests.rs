@@ -89,6 +89,7 @@ fn only_teams_meetings_pop_up() {
         json!({"cancelled": true}),
         json!({"allDay": true}),
         json!({"response": "declined"}),
+        json!({"showAs": "oof"}),
     ] {
         assert!(!alertable(&event("x", T, gone.clone())), "{gone}");
     }

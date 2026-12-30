@@ -160,6 +160,9 @@ export function layoutColumns(items, minMinutes = 20) {
   return placed;
 }
 
+/** Vacation, sick leave and other time out of the office: on the calendar, but not a meeting. */
+export const isLeave = d => d?.showAs === 'oof';
+
 /** An all-day event shown as out of office or busy takes the whole working day (as `slots.rs` does for drafts). */
 export const blocksWorkday = r => {
   const d = r?.data || {};

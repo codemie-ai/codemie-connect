@@ -608,6 +608,22 @@ test('free slots match the draft rule: declined meetings are free, an all-day ab
   assert.equal(todayModel(s, new Set(), Date.parse('2026-11-16T07:00:00Z')).freeMinutes, 0, 'Today agrees with the drafts');
 });
 
+test('leave is not a meeting: a timed out-of-office block stays on the calendar but is not counted', () => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  const s = buildSnapshot(now, { photo: false });
+  const before = todayModel(s, new Set(), now);
+  const like = s.records.find(r => r.id === 'ev-overlap-b');
+  s.records.push({ ...like, id: 'vacation', data: { ...like.data, title: 'Vacation', start: '2026-11-14T07:00:00Z', end: '2026-11-18T16:00:00Z', showAs: 'oof', joinUrl: null, isOnlineMeeting: false } });
+  const m = todayModel(s, new Set(), now);
+  assert.equal(m.meetings.length, before.meetings.length);
+  assert.equal(m.remaining.length, before.remaining.length);
+  assert.equal(m.busyMinutes, before.busyMinutes);
+  assert.ok(![...m.current, ...m.upcoming].some(t => t.record.id === 'vacation'), 'never Up next');
+  assert.ok(m.timed.some(t => t.record.id === 'vacation'), 'still on the schedule');
+  assert.equal(m.freeMinutes, 0, 'and still takes the time');
+  assert.ok(!meetingItems(s, now).some(i => i.id === 'vacation'), 'not on the Meetings page');
+});
+
 test('calendar colours use hex, then Outlook names, then a stable palette', () => {
   assert.equal(calendarColor({ hexColor: '#123456' }), '#123456');
   assert.equal(calendarColor({ color: 'lightGreen', hexColor: '' }), '#3FB27F');

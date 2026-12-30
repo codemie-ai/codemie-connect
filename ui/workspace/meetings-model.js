@@ -5,6 +5,7 @@
 // glossary reading (`parseGlossary`, `parseTags`, meetings/glossary.rs), which must give the same
 // answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<tab>`.
 import { can } from './selectors.js';
+import { isLeave } from './calendar-model.js';
 import { dayKey, lastFolder } from './format.js';
 import { tasksOf } from './tasks-model.js';
 
@@ -236,7 +237,7 @@ export function peopleOf(s, d) {
 }
 
 /** A calendar event that is a meeting: a Teams meeting, or one with other people in it. */
-const meetingLike = d => !d.cancelled && !d.allDay && (isOnline(d) || (Array.isArray(d.attendees) && d.attendees.some(a => a && a.type !== 'resource')));
+const meetingLike = d => !d.cancelled && !d.allDay && !isLeave(d) && (isOnline(d) || (Array.isArray(d.attendees) && d.attendees.some(a => a && a.type !== 'resource')));
 
 // ---------------------------------------------------------------- runs
 
