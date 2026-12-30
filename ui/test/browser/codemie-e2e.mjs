@@ -99,7 +99,7 @@ async function startUi(native) {
         const got = await native.file(pathname.slice(FRAMES.length) + search);
         const headers = Object.fromEntries(['content-type', 'x-content-type-options', 'access-control-allow-origin', 'cache-control'].map(k => [k, got.headers.get(k)]).filter(([, v]) => v));
         // Chrome doesn't know the scheme, so the plugin's origin is this server's.
-        const csp = got.headers.get('content-security-policy').replace(/connect-plugin:\/\/[a-z0-9-]+/g, origin);
+        const csp = got.headers.get('content-security-policy').replace(/connect-plugin:\/\/[a-z0-9-]+|http:\/\/connect-plugin\.[a-z0-9-]+\.localhost/g, origin);
         res.writeHead(got.status, { ...headers, 'content-security-policy': csp });
         res.end(Buffer.from(await got.arrayBuffer()));
         return;

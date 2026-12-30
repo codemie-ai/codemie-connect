@@ -31,14 +31,17 @@ const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * What the listener says about the network. `before`, `frames` and `main` are its answers before the
  * frames ran, after them, and after this window tried the same: `heard`, the ways that arrived
  * (`<place>.<way>`), and `names`, how many names WebKit looked up ahead (null where it doesn't
- * count them). The window's part is the control: a listener that hears nothing proves nothing.
+ * count them). The window's part is the control: a listener that hears nothing proves nothing. In
+ * WebView2 (`main.closed`) the window has no network either, so nothing of its own may arrive, and the
+ * control is a run of its own, with the network left open (CODEMIE_PLUGIN_SMOKE_NETWORK=open).
  */
 export function networkVerdict({ before, frames, main, tried }) {
   const arrives = way => main.heard.includes(`main.${way}`);
   return {
     networkTried: ['frame', 'nested'].every(place => ['link', 'click', 'name', 'report'].every(way => tried?.[place]?.[way] === 'tried')),
     networkClosed: main.heard.every(x => x.startsWith('main.')) && !frames.heard.length && frames.names === before.names,
-    networkHeard: ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
+    networkHeard: main.closed ? !main.heard.length
+      : ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
   };
 }
 
@@ -113,7 +116,7 @@ async function nonShimDocumentRefused(doc) {
 async function postMessageFallback(invoke) {
   const realFetch = window.fetch;
   window.fetch = (input, init) =>
-    String(input?.url || input).startsWith('ipc:')
+    /^(ipc:|http:\/\/ipc\.localhost\/)/.test(String(input?.url || input))
       ? Promise.reject(new TypeError('ipc: blocked for the fallback check'))
       : realFetch(input, init);
   try {

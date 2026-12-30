@@ -60,6 +60,16 @@ pub struct SmokeRun {
 }
 static PLUGIN_RUN: OnceLock<SmokeRun> = OnceLock::new();
 
+/// Whether this run of the isolation smoke leaves WebView2 its network (`frame_windows`), to show that
+/// the listener hears what arrives: `CODEMIE_PLUGIN_SMOKE_NETWORK=open`, in a debug build on Windows. It
+/// must not pass.
+pub fn network_left_open() -> bool {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    cfg!(all(windows, debug_assertions))
+        && is(PLUGIN_SMOKE, "isolation")
+        && is("CODEMIE_PLUGIN_SMOKE_NETWORK", "open")
+}
+
 fn isolation_report_path() -> PathBuf {
     std::env::temp_dir().join("connect-plugin-isolation.json")
 }

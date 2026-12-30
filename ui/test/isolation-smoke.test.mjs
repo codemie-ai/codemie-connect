@@ -42,3 +42,13 @@ test('a WebKit that doesn’t count names leaves only them out', () => {
     before: { heard: [], names: null }, frames: { heard: [], names: null }, main: { heard: MAIN, names: null },
   })), PASS);
 });
+
+test('in WebView2 the window has no network either: nothing at all may arrive', () => {
+  const none = { heard: [], names: null, closed: true };
+  const closed = over => networkVerdict(run({ before: none, frames: none, main: none, ...over }));
+  assert.deepEqual(closed({}), PASS);
+  // Something of the window's own: the browser has a network after all.
+  assert.deepEqual(closed({ main: { ...none, heard: ['main.link'] } }), { ...PASS, networkHeard: false });
+  assert.deepEqual(closed({ frames: { ...none, heard: ['frame.link'] } }), { ...PASS, networkClosed: false });
+  assert.deepEqual(closed({ tried: { frame: TRIED } }), { ...PASS, networkTried: false });
+});

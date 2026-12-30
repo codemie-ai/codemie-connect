@@ -1,7 +1,8 @@
 //! The network's part of the isolation smoke (`smoke`): a listener on this computer, with a port
 //! for each way a frame might reach the network and each place it is tried from. Nothing may
 //! arrive from a plugin's frame or from a frame inside it; everything must from the main window,
-//! the control, or the listener has proved nothing.
+//! the control, or the listener has proved nothing. In WebView2 the window has no network either
+//! (`frame_windows`), and the control is a run with the network left open.
 use crate::error::{CmdResult, InstallerError};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +68,8 @@ pub struct Network {
     heard: BTreeSet<String>,
     /// How many names WebKit has looked up ahead of a load; none where it doesn't count them.
     names: Option<usize>,
+    /// Whether the window itself has no network.
+    closed: bool,
 }
 
 /// What has arrived so far. With `control` the window may connect ahead from then on, as it could
@@ -86,6 +89,7 @@ pub fn smoke_network(webview: tauri::Webview, control: bool) -> CmdResult<Networ
         ports: listener.ports.clone(),
         heard,
         names,
+        closed: cfg!(windows) && !super::smoke::network_left_open(),
     })
 }
 
@@ -126,7 +130,7 @@ fn names(webview: &tauri::Webview, control: bool) -> CmdResult<Option<usize>> {
         .map_err(InstallerError::Other)
 }
 
-/// Plugin frames open on macOS only, so there is nothing to ask elsewhere.
+/// Only WebKit counts them.
 #[cfg(not(target_os = "macos"))]
 fn names(_webview: &tauri::Webview, _control: bool) -> CmdResult<Option<usize>> {
     Ok(None)

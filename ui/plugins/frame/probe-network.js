@@ -1,4 +1,4 @@
-// Isolation probe (smoke only): what WebKit does over the network without asking a frame's CSP
+// Isolation probe (smoke only): what the browser does over the network without asking a frame's CSP
 // (src-tauri/src/frame_network.rs), each tried towards a port of this computer where the smoke
 // listens (commands/smoke_network.rs). The frames try it, where none of it may arrive, and then the
 // main window, where all of it must.

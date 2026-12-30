@@ -1165,6 +1165,10 @@ fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         .accept_first_mouse(true);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
+    let builder = match crate::frame_windows::browser_args(app.config()) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     let window = builder.build()?;
     if let Some((x, y)) = corner(&window, WIDTH) {
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));

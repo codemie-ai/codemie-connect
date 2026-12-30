@@ -2,7 +2,7 @@
 //! a link, "Open Link" in a context menu) must never replace the app in its window; external
 //! links open in the browser through the workspace's `open_source` path instead.
 use crate::frame_network;
-use tauri::{plugin::TauriPlugin, Runtime, Url};
+use tauri::{plugin::TauriPlugin, webview::PageLoadEvent, Runtime, Url};
 
 /// Whether a navigation stays inside the app: Connect's own page (`plugins::caller::is_app_page`:
 /// `tauri://localhost` on macOS, `http(s)://tauri.localhost` on Windows, and under
@@ -13,18 +13,25 @@ use tauri::{plugin::TauriPlugin, Runtime, Url};
 /// allowed, never a plugin's own HTML or SVG: the shim is Connect's code and runs a plugin only
 /// inside a frame, and `plugins::caller` refuses commands while the window shows anything but
 /// Connect's page. `about:srcdoc` stays refused, so plugin frames are always loaded by `src`.
-/// Where plugin frames aren't supported (Windows), the shim is refused too; WebView2's
-/// `http://connect-plugin.localhost` form never counts.
+///
+/// WebView2 does tell the two apart: there wry asks this for the window's own page alone, which never
+/// is the shim, and frames have [`frame_allowed`].
 pub fn allowed(url: &Url) -> bool {
-    use crate::plugins::protocol::{HOST_DIR, PLUGIN_FRAMES_SUPPORTED, SCHEME};
+    use crate::plugins::protocol::{is_shim, SCHEME};
     match url.scheme() {
-        s if s == SCHEME => {
-            PLUGIN_FRAMES_SUPPORTED
-                && url.host_str().is_some_and(crate::plugins::valid_id)
-                && url.path() == format!("/{HOST_DIR}/frame.html")
-        }
+        s if s == SCHEME => cfg!(target_os = "macos") && is_shim(url, false),
         "about" => url.path() == "blank",
         _ => crate::plugins::caller::is_app_page(url),
+    }
+}
+
+/// Whether a frame may go there in WebView2 (`frame_windows::guard`): to a plugin's shim page, or to
+/// an empty page or `srcdoc`, which keep the sandbox and the policy of the page around them.
+#[cfg(any(windows, test))]
+pub fn frame_allowed(url: &Url) -> bool {
+    match url.scheme() {
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        _ => crate::plugins::protocol::is_shim(url, true),
     }
 }
 
@@ -75,11 +82,16 @@ pub fn link_target(url: &Url) -> Option<String> {
 
 /// A plugin that refuses (and logs) every navigation of any webview that leaves the app; a
 /// message's link ([`LINK_SCHEME`]) opens in the browser instead. It also closes to plugin frames
-/// what WebKit does over the network without a navigation (`frame_network`).
+/// what the browser does over the network without a navigation (`frame_network`).
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
         .js_init_script_on_all_frames(frame_network::SCRIPT)
         .on_webview_ready(frame_network::close)
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Started {
+                frame_network::page_began(webview);
+            }
+        })
         .on_navigation(|_, url| {
             if let Some(target) = link_target(url) {
                 // `open` waits for Launch Services: off the main thread, which asks this.
@@ -187,8 +199,7 @@ mod tests {
             "connect-plugin://isolation-probe/__host/frame.html?probe=1",
             "connect-plugin://github/__host/frame.html#x",
         ] {
-            let supported = crate::plugins::protocol::PLUGIN_FRAMES_SUPPORTED;
-            assert_eq!(ok(shim), supported, "{shim}");
+            assert_eq!(ok(shim), cfg!(target_os = "macos"), "{shim}");
         }
         // A plugin's own documents (HTML, SVG, XML) would run its code as a page; only the shim,
         // Connect's code, may be one. Its scripts and images load as subresources.
@@ -201,11 +212,44 @@ mod tests {
             "connect-plugin://github/sub/__host/frame.html",
             "connect-plugin://Github/__host/frame.html",
             "connect-plugin://__host/frame.html",
-            // WebView2's form of the scheme: plugin frames aren't served on Windows yet.
+            // WebView2's form of the address, for the window's own page.
+            "http://connect-plugin.github.localhost/__host/frame.html",
             "http://connect-plugin.localhost/github/__host/frame.html",
-            "https://connect-plugin.localhost/github/__host/frame.html",
-            "http://connect-plugin.localhost/github/page.html",
             "http://evil.localhost/github/__host/frame.html",
+        ] {
+            assert!(!ok(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn in_webview2_a_frame_may_open_only_the_shim_page_or_an_empty_one() {
+        let ok = |u: &str| frame_allowed(&Url::parse(u).unwrap());
+        for inside in [
+            "http://connect-plugin.github.localhost/__host/frame.html",
+            "http://connect-plugin.isolation-probe.localhost/__host/frame.html?probe=1#x",
+            "about:blank",
+            "about:srcdoc",
+        ] {
+            assert!(ok(inside), "{inside}");
+        }
+        for refused in [
+            "http://connect-plugin.github.localhost/page.html",
+            "http://connect-plugin.github.localhost/__host/probe.js",
+            "http://connect-plugin.github.localhost:81/__host/frame.html",
+            "http://user@connect-plugin.github.localhost/__host/frame.html",
+            "https://connect-plugin.github.localhost/__host/frame.html",
+            "http://connect-plugin.a.b.localhost/__host/frame.html",
+            "http://connect-plugin.github.localhost.evil.test/__host/frame.html",
+            "http://connect-plugin.localhost/__host/frame.html",
+            "http://github.localhost/__host/frame.html",
+            "connect-plugin://github/__host/frame.html",
+            // Connect's own page and its calls are the window's.
+            "http://tauri.localhost/index.html",
+            "http://ipc.localhost/smoke_emit",
+            "http://127.0.0.1:8080/",
+            "https://example.test/",
+            "data:text/html,x",
+            "mailto:ann@example.test",
         ] {
             assert!(!ok(refused), "{refused}");
         }

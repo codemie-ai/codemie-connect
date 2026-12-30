@@ -482,9 +482,9 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
         },
       },
       system: {
-        // Shows a file of a folder the user gave the plugin in Finder, on the user's click.
+        // Shows a file of a folder the user gave the plugin in Finder or File Explorer, on the user's click.
         reveal: (root, path = '') => {
-          if (win.navigator?.userActivation?.isActive !== true) return Promise.reject(new Error('Finder opens only on your click'));
+          if (win.navigator?.userActivation?.isActive !== true) return Promise.reject(new Error('a file is shown only on your click'));
           return request({ method: 'reveal', root: String(root ?? ''), path: String(path ?? '') });
         },
       },
