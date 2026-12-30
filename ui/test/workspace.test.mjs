@@ -24,11 +24,11 @@ import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from '.
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { saveTask, providerUndo } from '../workspace/tasks-controller.js';
-import { dueInfo, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
+import { dueInfo, meetingOf, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
 import { tasksTab as meetingTasksTab } from '../workspace/view-meeting-tabs.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
-import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
+import { callOfMeeting, meetingItems, meetingState, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
 import { MENU_BAR } from '../workspace/platform.js';
 import { buildSnapshot, withTasks, withMeetings, meetingFolders, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -653,6 +653,28 @@ test('leave is on the Meetings page only while its record holds something to kee
   assert.ok(!eventActions(bare, ev, now).includes('data-action="meeting-open"'), 'no record, no button');
   bare.records.splice(bare.records.indexOf(ev), 1, { id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, end: data.end, state: 'none' } });
   assert.ok(meetingItems(bare, now).some(i => i.id === 'leave'), 'a record whose event left the calendar stays listed');
+});
+
+test('a task keeps its meeting link to leave only while the record holds something to keep', () => {
+  const data = { title: 'Vacation', start: '2026-11-16T09:00:00Z', showAs: 'oof' };
+  const linked = (...records) => meetingOf({ records }, 'leave');
+  const ev = { id: 'leave', kind: 'event', data };
+  const record = extra => ({ id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, ...extra } });
+  assert.equal(linked(ev), null, 'no record');
+  assert.equal(linked(ev, record({ state: 'none' })), null, 'settings only');
+  assert.equal(linked(ev, record({ transcriptIds: ['t'] }))?.title, 'Vacation');
+  assert.equal(linked(record({ state: 'none' }))?.title, 'Vacation', 'the event left the calendar');
+});
+
+test('leave is never waiting for a Teams transcript', () => {
+  const now = Date.parse('2026-11-16T11:00:00Z');
+  const ev = showAs => ({ data: { showAs, start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z', joinUrl: 'https://teams.microsoft.com/l/meetup-join/x', isOnlineMeeting: true } });
+  const missed = { state: 'none', missed: true, error: { code: 'network' } };
+  for (const record of [null, { state: 'pending' }, { state: 'upcoming' }, missed]) {
+    assert.equal(meetingState(ev('oof'), record && { data: record }, now), 'none', JSON.stringify(record));
+  }
+  assert.equal(meetingState(ev('busy'), null, now), 'pending');
+  assert.equal(meetingState(ev('oof'), { data: { state: 'ready' } }, now), 'ready');
 });
 
 test('calendar colours use hex, then Outlook names, then a stable palette', () => {

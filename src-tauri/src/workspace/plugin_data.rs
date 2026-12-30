@@ -127,6 +127,8 @@ pub enum AskError {
     NotLoaded,
 }
 
+/// The cursor marking that plugins were told of the leave already synced for an account.
+const LEAVE_REMOVED: &str = "plugins:leave-removed";
 /// A meeting is told this long before it starts.
 const MEETING_SOON: i64 = 10 * 60;
 
@@ -412,14 +414,14 @@ impl Core {
     }
 
     /// After a sync round: tells plugins which sources it changed, once (`sources_changed`); an
-    /// event that is leave is told as removed. `started` is when the round began; a record it
-    /// wrote is newer.
+    /// event that is leave is told as removed, and the first time also all leave synced before.
+    /// `started` is when the round began; a record it wrote is newer.
     pub(crate) fn after_sync_round(&self, started: i64) {
         if !self.heard("sources_changed") {
             return;
         }
         let (removed, changed): (Vec<Record>, Vec<Record>) = {
-            let Ok(r) = self.repo() else { return };
+            let Ok(mut r) = self.repo() else { return };
             let Ok(scope) = r.snapshot_scope() else {
                 return;
             };
@@ -428,9 +430,28 @@ impl Core {
             else {
                 return;
             };
-            rows.into_iter()
+            let (mut removed, changed): (Vec<Record>, Vec<Record>) = rows
+                .into_iter()
                 .filter(|rec| rec.connection_id.is_some())
-                .partition(|rec| rec.kind == "event" && is_leave(rec))
+                .partition(|rec| rec.kind == "event" && is_leave(rec));
+            // Plugins could read leave as a meeting before; an unchanged event is in no round.
+            if let Some(cid) = scope.visible.as_ref().map(|c| c.id.as_str()) {
+                if matches!(r.cursor(cid, LEAVE_REMOVED), Ok(None)) {
+                    let Ok(events) = r.visible_records_of_kinds(&scope, &["event"]) else {
+                        return;
+                    };
+                    for event in events {
+                        if is_leave(&event) && !removed.iter().any(|e| e.id == event.id) {
+                            removed.push(event);
+                        }
+                    }
+                    let marked = r.commit_cursor_and_jobs(cid, LEAVE_REMOVED, "told", &[], false);
+                    if marked.is_err() {
+                        return;
+                    }
+                }
+            }
+            (removed, changed)
         };
         if !changed.is_empty() || !removed.is_empty() {
             let ids = |rows: Vec<Record>| rows.iter().map(plugin_source_id).collect::<Vec<_>>();
@@ -628,6 +649,28 @@ pub(crate) mod tests {
                 json!({"changed": [], "removed": ["event:away"]}),
                 json!({"changed": ["event:sync"], "removed": ["event:away"]}),
             ]
+        );
+    }
+
+    #[test]
+    fn leave_synced_earlier_is_told_as_removed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let heard = Arc::new(Heard::default());
+        core.set_event_sink(heard.clone());
+        let data = json!({"title": "Vacation", "showAs": "oof"});
+        core.repo()
+            .unwrap()
+            .put_record(&source("away", "event", "calendar:cal-1", now(), data))
+            .unwrap();
+        // A round that wrote nothing: the event is older than it.
+        let started = now() + 60;
+        core.after_sync_round(started);
+        core.after_sync_round(started);
+        assert_eq!(
+            heard.of("sources_changed"),
+            [json!({"changed": [], "removed": ["event:away"]})]
         );
     }
 

@@ -168,17 +168,19 @@ export function meetingState(event, record, now = Date.now(), transcriptsOn = tr
   const d = dataOf(event) || r || {};
   const end = timeOf(d.end ?? r?.end);
   const ended = Number.isFinite(end) && end <= now;
+  // Leave is never asked about in Teams (watch.rs `teams_meeting`).
+  const leave = isLeave(d);
   // A caught-up check that didn't get through is still being asked about, for a day.
-  if (missedRetrying(r, now)) return 'pending';
+  if (!leave && missedRetrying(r, now)) return 'pending';
   // A stored `pending` past the day of waiting is `none`, as the round makes it when it runs.
-  if (r?.state === 'pending' && ended && now - end >= STOP_AFTER_MS) return 'none';
+  if (r?.state === 'pending' && ended && (leave || now - end >= STOP_AFTER_MS)) return 'none';
   // Native stores an in-person meeting as `offline` from its record's start (recording it makes
   // one): until its end it is upcoming, as one without a record is.
   const early = r?.state === 'offline' && !ended;
   if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended) && !early) return r.state;
   if (!ended) return 'upcoming';
   if (!isOnline(d)) return 'offline';
-  if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true || !hasLink(d) || !transcriptsOn) return 'none';
+  if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true || leave || !hasLink(d) || !transcriptsOn) return 'none';
   return now - end < STOP_AFTER_MS ? 'pending' : 'none';
 }
 
