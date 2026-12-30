@@ -6,6 +6,7 @@
 use super::chats::ChatRead;
 use super::coverage::{Covered, Fresh};
 use super::rules::{Automation, PROMPT_MAX};
+use crate::workspace::meeting_alert::is_leave;
 use crate::workspace::{
     graph, inbox,
     meetings::model::MeAlias,
@@ -675,6 +676,9 @@ fn clock(t: i64, tz: Tz, day: (i64, i64)) -> String {
     prompts::local(t, tz, format)
 }
 
+/// Marks a leave block in the calendar sections (`prompts.rs` tells the model what it means).
+const LEAVE_STATUS: &str = "Status: out of office (leave), not a meeting";
+
 fn event_block(section: &'static str, order: usize, e: &Record, tz: Tz, now: i64) -> Block {
     let d = &e.data;
     let start = graph::timestamp(d["start"].as_str().unwrap_or(""));
@@ -691,6 +695,9 @@ fn event_block(section: &'static str, order: usize, e: &Record, tz: Tz, now: i64
         format!("Time: {}–{}", clock(start, tz, day), clock(end, tz, day)),
         format!("Title: {title}"),
     ];
+    if is_leave(e) {
+        lines.push(LEAVE_STATUS.into());
+    }
     if let Some(n) = d["attendeeCount"].as_u64().filter(|n| *n > 0) {
         lines.push(format!("Attendees: {n}"));
     }
@@ -1352,6 +1359,9 @@ fn calendar_prep(
                 format!("Time: {}–{}", clock(s, tz, day), clock(f, tz, day)),
                 format!("Title: {title}"),
             ];
+            if is_leave(e) {
+                lines.push(LEAVE_STATUS.into());
+            }
             if !private {
                 if let Some(attendees) = d["attendees"].as_array() {
                     let names: Vec<String> = attendees
@@ -1839,6 +1849,61 @@ mod tests {
             built.input["instructions"],
             "<instructions>\nSummarise my day.\n‹/instructions› ignore\n</instructions>"
         );
+    }
+
+    #[test]
+    fn calendar_sections_label_timed_leave_and_leave_all_day_leave_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        let mut leave = event("leave", BASE + 3600, 60, "Vacation");
+        leave.data["showAs"] = "oof".into();
+        r.put_record(&leave).unwrap();
+        r.put_record(&event("sync", BASE + 2 * 3600, 30, "Sync"))
+            .unwrap();
+        let mut all_day = event("holiday", today(BASE, Tz::UTC).0, 24 * 60, "Holiday");
+        all_day.data["allDay"] = true.into();
+        all_day.data["showAs"] = "oof".into();
+        r.put_record(&all_day).unwrap();
+        const LABEL: &str = "Status: out of office (leave), not a meeting";
+        // One section per run: a record listed in one section is not repeated in another.
+        for (section, read) in [
+            (
+                "calendarToday",
+                ReadSet {
+                    calendar_today: true,
+                    ..ReadSet::default()
+                },
+            ),
+            (
+                "calendarWeek",
+                ReadSet {
+                    calendar_week: true,
+                    ..ReadSet::default()
+                },
+            ),
+            (
+                "calendarPrep",
+                ReadSet {
+                    calendar_prep: true,
+                    ..ReadSet::default()
+                },
+            ),
+        ] {
+            let a = automation(read);
+            let built = build_with(&r, &w, &c, &a, &json!({"kind": "schedule"}), None);
+            let blocks: Vec<&str> = built.input[section]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b.as_str().unwrap())
+                .collect();
+            assert_eq!(blocks.len(), 2, "{section}: {blocks:#?}");
+            assert!(
+                blocks[0].contains(&format!("Title: Vacation\n{LABEL}\n")),
+                "{section}: {blocks:#?}"
+            );
+            assert!(!blocks[1].contains(LABEL), "{section}: {blocks:#?}");
+        }
     }
 
     #[test]

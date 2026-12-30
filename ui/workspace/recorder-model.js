@@ -2,6 +2,7 @@
 // `recording::RecorderState`) and the calendar in, what the centre control and the mic menu show
 // out. Nothing here starts a recording: every action is the person's click.
 import { featureOn } from './selectors.js';
+import { isLeave } from './calendar-model.js';
 
 const MIN = 60_000;
 /** "Meeting soon": from 3 minutes before a Teams meeting starts to 4 minutes after. */
@@ -33,7 +34,7 @@ export function teamsMeetings(s, now) {
   const end = new Date(now);
   end.setHours(23, 59, 59, 999);
   return (s?.records || [])
-    .filter(r => r.kind === 'event' && !r.data?.cancelled && isTeams(r.data))
+    .filter(r => r.kind === 'event' && !r.data?.cancelled && !isLeave(r.data) && isTeams(r.data))
     .map(r => ({ id: r.id, title: String(r.data.title || 'Teams meeting'), start: Date.parse(r.data.start), end: Date.parse(r.data.end) }))
     .filter(m => Number.isFinite(m.start) && m.start >= now - SOON_AFTER_MS && m.start <= end.getTime())
     .sort((a, b) => a.start - b.start);

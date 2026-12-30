@@ -3,6 +3,7 @@
 //! launch log of the terminal dock. The one AI number taken from the CLI is the cost of the
 //! sessions the dock started (spec, decision 5).
 use super::{range_args, SUMMARY_SCHEMA};
+use crate::workspace::meeting_alert::is_leave;
 use crate::workspace::models::{Record, Result, WorkspaceError};
 use crate::workspace::repository::Repository;
 use crate::workspace::{graph, Core};
@@ -142,14 +143,33 @@ fn parse_window(args: &[String]) -> Result<(DateTime<FixedOffset>, DateTime<Fixe
     }
 }
 
+/// A meeting record with something to keep, not only settings (`isListed` in meetings-model.js).
+fn has_content(m: &Record) -> bool {
+    let d = &m.data;
+    let filled = |key: &str| d[key].as_array().is_some_and(|a| !a.is_empty());
+    let named = |key: &str| d[key].as_str().is_some_and(|s| !s.is_empty());
+    ["docs", "recordings", "transcriptIds"]
+        .into_iter()
+        .any(filled)
+        || named("imported")
+        || named("folder")
+}
+
 fn ledger(repo: &Repository, from_ms: i64, to_ms: i64) -> Result<Ledger> {
     let (from, to) = (from_ms.div_euclid(1000), to_ms.div_euclid(1000));
     let runs = repo.records_updated_between("ai_run", from, to)?;
     let in_range = |ms: i64| (from_ms..=to_ms).contains(&ms);
+    let leave: HashSet<String> = repo
+        .records_of_kind("event")?
+        .into_iter()
+        .filter(is_leave)
+        .map(|e| e.id)
+        .collect();
     let meetings: Vec<Record> = repo
         .records_of_kind("meeting")?
         .into_iter()
         .filter(|m| in_range(graph::timestamp(m.data["start"].as_str().unwrap_or("")) * 1000))
+        .filter(|m| !leave.contains(&m.id) || has_content(m))
         .collect();
     let ids: HashSet<&str> = meetings.iter().map(|m| m.id.as_str()).collect();
     let tasks = repo

@@ -250,7 +250,7 @@ pub const AUTOMATION_SYSTEM: &str = concat!(
     "  - \"meetingTranscript\", \"meetingNotes\" and \"meetingChat\": when a saved transcript started this run, the start of the meeting's transcript and notes, and its Teams meeting chat, newest first.\n",
     "  - \"triggerTask\": the overdue task that started this run.\n",
     "  - \"chosenChats\": selected Teams chats with their messages in the window (or only new messages since \"previousRun.at\").\n",
-    "  - \"calendarToday\", \"calendarPrep\" and \"calendarWeek\": today's meetings, upcoming meetings with participants and agenda, or the week's meetings, earliest first.\n",
+    "  - \"calendarToday\", \"calendarPrep\" and \"calendarWeek\": today's meetings, upcoming meetings with participants and agenda, or the week's meetings, earliest first. An item with \"Status: out of office (leave), not a meeting\" is time the person is away: do not count or list it as a meeting.\n",
     "  - \"needsReply\", \"waiting\" and \"overnightMessages\": messages waiting for the user's reply, threads waiting on others, and overnight messages, newest first.\n",
     "  - \"senderMail\": recent email from the person who started this run, newest first.\n",
     "  - \"twinActivity\": recent Reply Twin actions and held replies.\n",

@@ -8,6 +8,7 @@
 //! `plugin_item` (inbox items, deliveries, held messages) and `plugin_widget` (widget data, work
 //! rows). Each one's id starts with `<plugin>:` and its data names the `plugin`.
 use super::ai::{resolve_route, unready_error, wire_name};
+use super::meeting_alert::is_leave;
 use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
@@ -274,12 +275,12 @@ impl Core {
     }
 
     /// The account-bound source records of `kinds` (`message`, `event`) that the active workspace
-    /// shows.
+    /// shows, without leave: it is not a meeting.
     pub(crate) fn plugin_sources_of(&self, kinds: &[&str]) -> Result<Vec<Record>> {
         Ok(self
             .plugin_visible_records(kinds)?
             .into_iter()
-            .filter(|r| r.connection_id.is_some())
+            .filter(|r| r.connection_id.is_some() && !(r.kind == "event" && is_leave(r)))
             .collect())
     }
 
@@ -410,13 +411,14 @@ impl Core {
         }))
     }
 
-    /// After a sync round: tells plugins which sources it changed, once (`sources_changed`).
+    /// After a sync round: tells plugins which sources it changed, once (`sources_changed`); an
+    /// event that is leave is told as removed.
     /// `started` is when the round began; a record it wrote is newer.
     pub(crate) fn after_sync_round(&self, started: i64) {
         if !self.heard("sources_changed") {
             return;
         }
-        let changed: Vec<String> = {
+        let (removed, changed): (Vec<Record>, Vec<Record>) = {
             let Ok(r) = self.repo() else { return };
             let Ok(scope) = r.snapshot_scope() else {
                 return;
@@ -428,13 +430,13 @@ impl Core {
             };
             rows.into_iter()
                 .filter(|rec| rec.connection_id.is_some())
-                .map(|rec| plugin_source_id(&rec))
-                .collect()
+                .partition(|rec| rec.kind == "event" && is_leave(rec))
         };
-        if !changed.is_empty() {
+        if !changed.is_empty() || !removed.is_empty() {
+            let ids = |rows: Vec<Record>| rows.iter().map(plugin_source_id).collect::<Vec<_>>();
             self.tell(
                 "sources_changed",
-                json!({"changed": changed, "removed": []}),
+                json!({"changed": ids(changed), "removed": ids(removed)}),
             );
         }
     }
@@ -602,6 +604,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leave_events_are_told_as_removed_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let heard = Arc::new(Heard::default());
+        core.set_event_sink(heard.clone());
+        let started = now();
+        let put = |id: &str, show_as: &str, at: i64| {
+            let data = json!({"title": id, "start": rfc3339(at), "end": rfc3339(at + 1800), "showAs": show_as});
+            core.repo()
+                .unwrap()
+                .put_record(&source(id, "event", "calendar:cal-1", at, data))
+                .unwrap();
+        };
+        put("away", "oof", started);
+        core.after_sync_round(started);
+        put("sync", "busy", started + 1);
+        core.after_sync_round(started);
+        assert_eq!(
+            heard.of("sources_changed"),
+            [
+                json!({"changed": [], "removed": ["event:away"]}),
+                json!({"changed": ["event:sync"], "removed": ["event:away"]}),
+            ]
+        );
+    }
+
+    #[test]
     fn meeting_soon_is_told_once_ten_minutes_before() {
         let dir = tempfile::tempdir().unwrap();
         let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
@@ -628,6 +658,36 @@ pub(crate) mod tests {
         // The later one, once its ten minutes have come.
         core.announce_meetings(t + 1800 - 500);
         assert_eq!(heard.of("meeting_soon").len(), 2);
+    }
+
+    #[test]
+    fn leave_is_not_a_meeting_for_the_tray_or_plugins() {
+        for (show_as, meeting) in [("oof", false), ("busy", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+            seed(&core);
+            let heard = Arc::new(Heard::default());
+            core.set_event_sink(heard.clone());
+            let t = now();
+            core.repo()
+                .unwrap()
+                .put_record(&source(
+                    "ev1",
+                    "event",
+                    "calendar:cal-1",
+                    t,
+                    json!({"title": "Vacation", "start": rfc3339(t + 300), "end": rfc3339(t + 2100), "showAs": show_as, "joinUrl": "https://teams.microsoft.com/l/meetup-join/x"}),
+                ))
+                .unwrap();
+            // Asked at the start, so the event is on the same local day near midnight too.
+            let coming = core.teams_coming_up(t + 300, 2);
+            assert_eq!(coming.len() == 1, meeting, "{show_as}: tray");
+            let sources = core.plugin_sources().unwrap();
+            assert_eq!(sources.len() == 1, meeting, "{show_as}: sources");
+            core.announce_meetings(t);
+            let told = heard.of("meeting_soon");
+            assert_eq!(told.len() == 1, meeting, "{show_as}: meeting_soon");
+        }
     }
 
     #[test]

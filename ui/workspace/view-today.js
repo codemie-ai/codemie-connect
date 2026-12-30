@@ -2,7 +2,7 @@
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
-import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
+import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors, isLeave } from './calendar-model.js';
 import { attentionMessages, attentionSplit, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
@@ -118,15 +118,17 @@ export function todayModel(s, hidden, nowMs = Date.now()) {
   const tomorrow = eventsOnDay(events, tomorrowKey, zone);
   const nowMin = zonedParts(nowMs, zone).hour * 60 + zonedParts(nowMs, zone).minute;
   const timed = today.timed.map(t => ({ ...t, startMs: new Date(t.record.data.start).getTime(), endMs: new Date(t.record.data.end).getTime() }));
-  const current = timed.filter(t => t.startMs <= nowMs && t.endMs > nowMs && t.record.data.showAs !== 'free');
-  const upcoming = timed.filter(t => t.startMs > nowMs);
-  const remaining = timed.filter(t => t.endMs > nowMs);
-  const busyMinutes = timed.filter(t => t.record.data.showAs !== 'free').reduce((sum, t) => sum + (t.endMin - t.startMin), 0);
+  const meetings = timed.filter(t => !isLeave(t.record.data));
+  const current = meetings.filter(t => t.startMs <= nowMs && t.endMs > nowMs && t.record.data.showAs !== 'free');
+  const upcoming = meetings.filter(t => t.startMs > nowMs);
+  const remaining = meetings.filter(t => t.endMs > nowMs);
+  const busyMinutes = meetings.filter(t => t.record.data.showAs !== 'free').reduce((sum, t) => sum + (t.endMin - t.startMin), 0);
   const free = freeSlots(timed, Math.max(nowMin, WORKDAY_START), WORKDAY_END, 15, today.allDay);
   const freeMinutes = free.reduce((sum, [a, b]) => sum + (b - a), 0);
   return {
-    zone, nowMs, nowMin, todayKey, today, timed, current, upcoming, remaining, busyMinutes, freeMinutes,
-    tomorrowFirst: tomorrow.timed[0] || null,
+    zone, nowMs, nowMin, todayKey, today, timed, meetings, current, upcoming, remaining, busyMinutes, freeMinutes,
+    tomorrowFirst: tomorrow.timed.find(t => !isLeave(t.record.data)) || null,
+    tomorrowTimed: tomorrow.timed.length > 0,
     attention: attentionMessages(s),
     split: attentionSplit(s),
     commitments: tasksOf(s),
@@ -238,7 +240,7 @@ function tile(html, it, order, title, { editing = false, renaming = false } = {}
 function daySummary(m) {
   const parts = [];
   const left = m.remaining.length;
-  parts.push(left ? `${left} meeting${left === 1 ? '' : 's'} left today` : m.timed.length ? 'No more meetings today' : 'No meetings today');
+  parts.push(left ? `${left} meeting${left === 1 ? '' : 's'} left today` : m.meetings.length ? 'No more meetings today' : 'No meetings today');
   if (m.freeMinutes >= 15 && m.nowMin < WORKDAY_END) parts.push(`${durationLabel(m.freeMinutes)} free until ${formatTime(endOfWorkday(m), m.zone)}`);
   const replies = m.attention.length;
   if (replies) parts.push(`${replies} message${replies === 1 ? '' : 's'} need${replies === 1 ? 's' : ''} you`);
@@ -310,7 +312,7 @@ function upNextCard(s, m, connected, o) {
     const t = m.tomorrowFirst;
     return card({
       title: 'Up next', iconName: 'calendar-clock', className: 'ws-upnext',
-      body: `<div class="ws-upnext-free">${icon('coffee')}<div><h3>${m.timed.length ? "You're done with meetings today" : 'No meetings today'}</h3><p>${t ? `Tomorrow starts with <button type="button" class="ws-link" data-action="event" data-id="${e(t.record.id)}">${e(t.record.data.title || 'an event')}</button> at ${e(formatTime(t.record.data.start, m.zone))}.` : 'Nothing scheduled tomorrow morning either.'}</p></div></div>`,
+      body: `<div class="ws-upnext-free">${icon('coffee')}<div><h3>${m.meetings.length ? "You're done with meetings today" : 'No meetings today'}</h3><p>${t ? `Tomorrow starts with <button type="button" class="ws-link" data-action="event" data-id="${e(t.record.id)}">${e(t.record.data.title || 'an event')}</button> at ${e(formatTime(t.record.data.start, m.zone))}.` : m.tomorrowTimed ? 'No meetings tomorrow morning.' : 'Nothing scheduled tomorrow morning either.'}</p></div></div>`,
     });
   }
   const ev = focus.record;
@@ -355,7 +357,7 @@ function glanceCard(s, m, connected, o, updates = 0) {
   const stat = (value, label, iconName, action, attrs = {}) => `<${action ? `button type="button" data-action="${action}"` : 'div'} class="ws-stat" ${Object.entries(attrs).map(([k, v]) => `${k}="${e(v)}"`).join(' ')}><span class="ws-stat-icon">${icon(iconName)}</span><strong>${e(value)}</strong><span>${e(label)}</span></${action ? 'button' : 'div'}>`;
   // The numbers the widget's options choose, always in this order.
   const numbers = {
-    left: () => stat(`${m.remaining.length}/${m.timed.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
+    left: () => stat(`${m.remaining.length}/${m.meetings.length}`, 'Meetings left', 'calendar', 'route', { 'data-route': 'calendar' }),
     busy: () => stat(durationLabel(m.busyMinutes), 'In meetings', 'users'),
     free: () => stat(m.nowMin >= WORKDAY_END ? '—' : durationLabel(m.freeMinutes), m.nowMin >= WORKDAY_END ? 'Workday over' : `Until ${formatTime(endOfWorkday(m), m.zone)}`, 'coffee'),
     reply: () => stat(String(m.split.total), 'Needs you', 'reply', 'route', { title: 'Critical and needs reply', 'data-route': 'inbox', 'data-lane': attentionLane(m) }),

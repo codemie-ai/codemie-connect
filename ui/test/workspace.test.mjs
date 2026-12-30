@@ -24,11 +24,11 @@ import { applyOpenTarget, bootWorkspace, notificationWorkspaceToSelect } from '.
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { saveTask, providerUndo } from '../workspace/tasks-controller.js';
-import { dueInfo, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
+import { dueInfo, meetingOf, newTasksView, quickDates, tasksOf } from '../workspace/tasks-model.js';
 import { tasksTab as meetingTasksTab } from '../workspace/view-meeting-tabs.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
-import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
+import { callOfMeeting, meetingItems, meetingState, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
 import { MENU_BAR } from '../workspace/platform.js';
 import { buildSnapshot, withTasks, withMeetings, meetingFolders, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -606,6 +606,75 @@ test('free slots match the draft rule: declined meetings are free, an all-day ab
   const s = buildSnapshot(Date.parse('2026-11-16T07:00:00Z'), { photo: false });
   s.records.find(r => r.id === 'ev-allday').data.showAs = 'oof';
   assert.equal(todayModel(s, new Set(), Date.parse('2026-11-16T07:00:00Z')).freeMinutes, 0, 'Today agrees with the drafts');
+});
+
+test('leave is not a meeting: a timed out-of-office block stays on the calendar but is not counted', () => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  const s = buildSnapshot(now, { photo: false });
+  const before = todayModel(s, new Set(), now);
+  const like = s.records.find(r => r.id === 'ev-overlap-b');
+  s.records.push({ ...like, id: 'vacation', data: { ...like.data, title: 'Vacation', start: '2026-11-14T07:00:00Z', end: '2026-11-18T16:00:00Z', showAs: 'oof', joinUrl: null, isOnlineMeeting: false } });
+  const m = todayModel(s, new Set(), now);
+  assert.equal(m.meetings.length, before.meetings.length);
+  assert.equal(m.remaining.length, before.remaining.length);
+  assert.equal(m.busyMinutes, before.busyMinutes);
+  assert.ok(![...m.current, ...m.upcoming].some(t => t.record.id === 'vacation'), 'never Up next');
+  assert.ok(m.timed.some(t => t.record.id === 'vacation'), 'still on the schedule');
+  assert.equal(m.freeMinutes, 0, 'and still takes the time');
+  assert.ok(!meetingItems(s, now).some(i => i.id === 'vacation'), 'not on the Meetings page');
+});
+
+test('Up next does not call tomorrow empty when it holds only leave', t => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const s = buildSnapshot(now, { photo: false });
+  s.records = s.records.filter(r => r.kind !== 'event');
+  const brief = () => tileOf(today(s, { ...ctx(), now }), 'brief');
+  assert.match(brief(), /Nothing scheduled tomorrow morning either\./);
+  s.records.push({ id: 'vacation', kind: 'event', data: { title: 'Vacation', start: '2026-11-17T09:00:00Z', end: '2026-11-17T10:00:00Z', showAs: 'oof' } });
+  assert.match(brief(), /No meetings tomorrow morning\./);
+});
+
+test('leave is on the Meetings page only while its record holds something to keep', () => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  const data = { title: 'Vacation', start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z', showAs: 'oof', joinUrl: 'https://teams.microsoft.com/l/meetup-join/leave' };
+  const ev = { id: 'leave', kind: 'event', data };
+  const shown = record => {
+    const s = buildSnapshot(now, { photo: false });
+    s.records.push(ev, { id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, end: data.end, ...record } });
+    return { listed: meetingItems(s, now).some(i => i.id === 'leave'), opens: eventActions(s, ev, now).includes('data-action="meeting-open"') };
+  };
+  assert.deepEqual(shown({ state: 'none', template: 'x', docs: [], transcriptIds: [] }), { listed: false, opens: false }, 'settings only');
+  for (const kept of [{ docs: [{ id: 'd' }] }, { recordings: [{ state: 'ready' }] }, { transcriptIds: ['t'] }, { imported: 'call.vtt' }, { folder: '/Meetings/leave' }]) {
+    assert.deepEqual(shown(kept), { listed: true, opens: true }, JSON.stringify(kept));
+  }
+  const bare = buildSnapshot(now, { photo: false });
+  bare.records.push(ev);
+  assert.ok(!eventActions(bare, ev, now).includes('data-action="meeting-open"'), 'no record, no button');
+  bare.records.splice(bare.records.indexOf(ev), 1, { id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, end: data.end, state: 'none' } });
+  assert.ok(meetingItems(bare, now).some(i => i.id === 'leave'), 'a record whose event left the calendar stays listed');
+});
+
+test('a task keeps its meeting link to leave only while the record holds something to keep', () => {
+  const data = { title: 'Vacation', start: '2026-11-16T09:00:00Z', showAs: 'oof' };
+  const linked = (...records) => meetingOf({ records }, 'leave');
+  const ev = { id: 'leave', kind: 'event', data };
+  const record = extra => ({ id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, ...extra } });
+  assert.equal(linked(ev), null, 'no record');
+  assert.equal(linked(ev, record({ state: 'none' })), null, 'settings only');
+  assert.equal(linked(ev, record({ transcriptIds: ['t'] }))?.title, 'Vacation');
+  assert.equal(linked(record({ state: 'none' }))?.title, 'Vacation', 'the event left the calendar');
+});
+
+test('leave is never waiting for a Teams transcript', () => {
+  const now = Date.parse('2026-11-16T11:00:00Z');
+  const ev = showAs => ({ data: { showAs, start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z', joinUrl: 'https://teams.microsoft.com/l/meetup-join/x', isOnlineMeeting: true } });
+  const missed = { state: 'none', missed: true, error: { code: 'network' } };
+  for (const record of [null, { state: 'pending' }, { state: 'upcoming' }, missed]) {
+    assert.equal(meetingState(ev('oof'), record && { data: record }, now), 'none', JSON.stringify(record));
+  }
+  assert.equal(meetingState(ev('busy'), null, now), 'pending');
+  assert.equal(meetingState(ev('oof'), { data: { state: 'ready' } }, now), 'ready');
 });
 
 test('calendar colours use hex, then Outlook names, then a stable palette', () => {

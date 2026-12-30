@@ -1,5 +1,7 @@
 // Tasks (spec "Tasks page"): pure helpers for the board, the list and the drawer. A task is a
 // `commitment` record; its body is described in src-tauri/src/workspace/tasks.rs.
+import { isListed } from './meetings-model.js';
+import { isLeave } from './calendar-model.js';
 import { addDaysToKey, dateFromKey, dayKey, formatDate } from './format.js';
 
 /** Every status a task can have; the first five are the board's columns. */
@@ -357,9 +359,13 @@ export function laneCounts(records, me) {
 }
 
 /** A task's meeting as the board shows it: `{id, title, start}` from the meeting record (or its
- *  event while the meeting has none); null when neither is in the snapshot. */
+ *  event while the meeting has none); null when neither is in the snapshot, or for leave the
+ *  Meetings page doesn't list. */
 export function meetingOf(s, id) {
   if (!id) return null;
-  const rec = s.records.find(r => r.kind === 'meeting' && r.id === id) || s.records.find(r => r.kind === 'event' && r.id === id);
+  const meeting = s.records.find(r => r.kind === 'meeting' && r.id === id);
+  const event = s.records.find(r => r.kind === 'event' && r.id === id);
+  if (isLeave(event?.data) && !isListed(event.data, meeting)) return null;
+  const rec = meeting || event;
   return rec ? { id, title: rec.data.title || 'Untitled meeting', start: rec.data.start || null } : null;
 }

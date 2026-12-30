@@ -227,13 +227,13 @@ struct RecorderLink {
 /// The recorder reads the calendar and settings through `Core`, which lists its parts on their
 /// meetings and tells plugins and the window what happened. Called with no lock of `Core`'s held.
 impl crate::recording::RecorderSink for Core {
-    /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
+    /// The Teams meetings (not cancelled, declined, all-day or out of office) on the calendars the active
     /// workspace shows, starting in `recording::matching::window(now)`.
     fn events_now(&self, now: i64) -> Vec<Record> {
         self.calendar_starting(now, |e, _| meeting_alert::alertable(e))
     }
 
-    /// Every meeting, Teams or not (not cancelled, declined or all-day), with someone other than
+    /// Every meeting, Teams or not (not cancelled, declined, all-day or out of office), with someone other than
     /// the person in it, on the calendars the active workspace shows, starting in
     /// `recording::matching::window(now)`.
     fn calendar_now(&self, now: i64) -> Vec<Record> {
@@ -913,6 +913,7 @@ impl Core {
                     .as_str()
                     .is_some_and(|u| u.starts_with("https://teams."))
                     && e.data["cancelled"].as_bool() != Some(true)
+                    && !meeting_alert::is_leave(e)
             })
             .filter_map(|e| {
                 let start = chrono::DateTime::parse_from_rfc3339(e.data["start"].as_str()?)
