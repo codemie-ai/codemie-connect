@@ -624,6 +624,17 @@ test('leave is not a meeting: a timed out-of-office block stays on the calendar 
   assert.ok(!meetingItems(s, now).some(i => i.id === 'vacation'), 'not on the Meetings page');
 });
 
+test('Up next does not call tomorrow empty when it holds only leave', t => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const s = buildSnapshot(now, { photo: false });
+  s.records = s.records.filter(r => r.kind !== 'event');
+  const brief = () => tileOf(today(s, { ...ctx(), now }), 'brief');
+  assert.match(brief(), /Nothing scheduled tomorrow morning either\./);
+  s.records.push({ id: 'vacation', kind: 'event', data: { title: 'Vacation', start: '2026-11-17T09:00:00Z', end: '2026-11-17T10:00:00Z', showAs: 'oof' } });
+  assert.match(brief(), /No meetings tomorrow morning\./);
+});
+
 test('leave is on the Meetings page only while its record holds something to keep', () => {
   const now = Date.parse('2026-11-16T07:00:00Z');
   const data = { title: 'Vacation', start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z', showAs: 'oof', joinUrl: 'https://teams.microsoft.com/l/meetup-join/leave' };

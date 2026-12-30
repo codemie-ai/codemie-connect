@@ -128,6 +128,7 @@ export function todayModel(s, hidden, nowMs = Date.now()) {
   return {
     zone, nowMs, nowMin, todayKey, today, timed, meetings, current, upcoming, remaining, busyMinutes, freeMinutes,
     tomorrowFirst: tomorrow.timed.find(t => !isLeave(t.record.data)) || null,
+    tomorrowTimed: tomorrow.timed.length > 0,
     attention: attentionMessages(s),
     split: attentionSplit(s),
     commitments: tasksOf(s),
@@ -311,7 +312,7 @@ function upNextCard(s, m, connected, o) {
     const t = m.tomorrowFirst;
     return card({
       title: 'Up next', iconName: 'calendar-clock', className: 'ws-upnext',
-      body: `<div class="ws-upnext-free">${icon('coffee')}<div><h3>${m.meetings.length ? "You're done with meetings today" : 'No meetings today'}</h3><p>${t ? `Tomorrow starts with <button type="button" class="ws-link" data-action="event" data-id="${e(t.record.id)}">${e(t.record.data.title || 'an event')}</button> at ${e(formatTime(t.record.data.start, m.zone))}.` : 'Nothing scheduled tomorrow morning either.'}</p></div></div>`,
+      body: `<div class="ws-upnext-free">${icon('coffee')}<div><h3>${m.meetings.length ? "You're done with meetings today" : 'No meetings today'}</h3><p>${t ? `Tomorrow starts with <button type="button" class="ws-link" data-action="event" data-id="${e(t.record.id)}">${e(t.record.data.title || 'an event')}</button> at ${e(formatTime(t.record.data.start, m.zone))}.` : m.tomorrowTimed ? 'No meetings tomorrow morning.' : 'Nothing scheduled tomorrow morning either.'}</p></div></div>`,
     });
   }
   const ev = focus.record;
