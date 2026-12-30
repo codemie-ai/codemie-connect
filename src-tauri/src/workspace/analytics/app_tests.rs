@@ -629,6 +629,30 @@ async fn contract_fixture_analytics_app() {
     crate::plugins::testkit::contract_fixture("analytics-app.json", &app);
 }
 
+#[tokio::test]
+async fn a_leave_record_counts_as_a_meeting_only_when_it_has_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path(), &Arc::new(FakeAnalyticsCli::new()));
+    let start = "2026-11-18T09:00:00Z";
+    for (id, show_as, meeting) in [
+        (
+            "settings-only",
+            "oof",
+            json!({"state": "none", "template": "x"}),
+        ),
+        ("transcribed-leave", "oof", json!({"transcriptIds": ["t"]})),
+        ("plain", "busy", json!({"state": "none"})),
+    ] {
+        for (kind, mut data) in [("event", json!({"showAs": show_as})), ("meeting", meeting)] {
+            data["start"] = start.into();
+            let mut r = rec(kind, from_s() + 10, data);
+            r.id = id.into();
+            put(&core, r);
+        }
+    }
+    assert_eq!(ask_app(&core).await["outcomes"]["meetings"], 2);
+}
+
 fn kyiv_ms(date: &str, hour: u32) -> i64 {
     use chrono::TimeZone;
     let t = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
