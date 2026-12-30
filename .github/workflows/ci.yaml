@@ -71,6 +71,19 @@ jobs:
       - name: Check the speech runtime is in the app
         run: scripts/check-speech-bundle.sh "src-tauri/target/release/bundle/macos/$(jq -r .productName src-tauri/tauri.conf.json).app"
 
+      # The built app itself opens a plugin's frame, which tries everything a plugin must not be able
+      # to do; a listener on this runner hears whether any of it reaches the network.
+      - name: Check plugin frames are isolated (isolation smoke)
+        timeout-minutes: 3
+        env:
+          CODEMIE_PLUGIN_SMOKE: isolation
+        run: |
+          APP="src-tauri/target/release/bundle/macos/$(jq -r .productName src-tauri/tauri.conf.json).app"
+          "$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
+          REPORT="$TMPDIR/connect-plugin-isolation.json"
+          jq '{pass, failed, error, network: .observed.network, listener: .observed.listener}' "$REPORT"
+          jq -e .pass "$REPORT"
+
       - name: Normalize filenames
         working-directory: src-tauri/target/release/bundle/dmg
         run: |

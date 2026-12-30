@@ -297,12 +297,15 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
     // ---------------------------------------------------------------- A5: first open
     {
       const unread = 4;
-      const first = summary.series[0];
+      // The fixture's days, moved so that the last one is today: a day of last month is no longer in the 30 days.
+      const moved = Math.ceil((Date.now() - summary.series.at(-1).to) / DAY) * DAY;
+      const days = summary.series.map(d => ({ ...d, from: d.from + moved, to: d.to + moved }));
+      const first = days[0];
       // The CLI's day buckets for the days not read yet are empty; the page must shade them.
       const earlier = Array.from({ length: unread }, (_, i) => ({ costUSD: 0, durationMs: 0, sessions: 0, tokens: 0, from: first.from - (unread - i) * DAY, to: first.from - (unread - i - 1) * DAY - 1 }));
       // The first day read is the UTC day the fixture's first bucket ends in, so the added buckets end before it.
       const storedFrom = new Date(first.to).toISOString().slice(0, 10);
-      const growing = { ...summary, series: [...earlier, ...summary.series] };
+      const growing = { ...summary, series: [...earlier, ...days] };
       const n = await openAnalytics(theme, 1440, 900, { status: { ...runningFx, storedFrom }, summary: growing });
       await n.page.waitForSelector('.ws-an-kpis');
       await settled(n.page);

@@ -283,7 +283,9 @@ export async function updateChecks({ open, check, assert, shot }) {
       const { page, errors } = today;
       await page.waitForSelector('.ws-bell .ws-bell-dot');
       await page.waitForTimeout(500);
-      assert(await page.locator('.ws-banner:has-text("is available")').count() === 0, 'an update banner on Today');
+      // The one banner that says it too and belongs here is the voice's (voiceBanner).
+      const banners = (await page.locator('.ws-banner').allInnerTexts()).filter(t => /is available/.test(t) && !/^A new voice source is available/.test(t.trim()));
+      assert(banners.length === 0, `an update banner on Today: ${JSON.stringify(banners)}`);
       assert(await page.locator('[data-action=update-dismiss]').count() === 0, 'the banner can still be dismissed');
       assert(errors.length === 0, errors.join(' | '));
     });

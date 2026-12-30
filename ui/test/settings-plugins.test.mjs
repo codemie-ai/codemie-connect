@@ -46,6 +46,11 @@ test('detail_shows_sheet_markers_and_unverified_notice', () => {
   for (const marker of ['Blocking', 'Unsupported', 'Partial', 'Supported']) assert.match(all, new RegExp(`>${marker}<`));
   assert.ok(all.indexOf('Blocking') < all.indexOf('Unsupported') && all.indexOf('Unsupported') < all.indexOf('Partial'));
 
+  // A permission of several parts: each stands on its own, and they are one line to agree to.
+  const codemie = sheetList([{ key: 'codemie', text: 'Your chats\n<b>Your files</b>', support: { status: 'supported' } }], { consent: true });
+  assert.ok(codemie.includes('<span>Your chats</span><span>&lt;b&gt;Your files&lt;/b&gt;</span>'), codemie);
+  assert.equal(codemie.match(/name="agree"/g).length, 1);
+
   // Hostile words from a manifest or a marketplace stay text.
   const hostile = { ...inspect, name: HOSTILE, summary: HOSTILE, source: HOSTILE, sheet: [{ key: 'x"><b', text: HOSTILE, support: { status: 'partial', limit: HOSTILE } }] };
   const bad = offerDetail({ ...ui, inspect: { 'acme/standup': hostile } });
@@ -103,6 +108,119 @@ test('install_dialog_requires_ticking_every_line', async () => {
   assert.equal(sent.length, 0);
   await modal.onSubmit(form(keys));
   assert.deepEqual(sent, [{ market: 'acme', id: 'standup', agreed: keys, sheetHash: inspect.sheetHash }]);
+});
+
+test('a plugin from CodeMie’s own marketplace is said to be one, calmly, wherever another is called unverified', async () => {
+  const OWN = 'From CodeMie’s own marketplace · it gets the access you approve';
+  const inspect = contract('plugins-inspect');
+  const [row] = contract('plugins-installed');
+  const catalog = contract('plugins-catalog');
+  const notes = html => [...html.matchAll(/<p class="([^"]*)">(?:(?!<\/p>).)*?(Unverified package|From CodeMie’s own)[^<]*/gs)].map(([, look, words]) => [words, look.includes('ws-warning')]);
+  const calm = [['From CodeMie’s own', false]];
+  const warned = [['Unverified package', true]];
+  const offer = { market: 'acme', id: 'standup' };
+  // Only the bool says it, whatever its names say.
+  for (const [own, want] of [[true, calm], [false, warned], [undefined, warned], ['yes', warned], [1, warned]]) {
+    const names = own === true ? {} : { id: 'codemie', name: 'CodeMie', market: 'codemie' };
+    const listed = { ...catalog, plugins: [{ ...catalog.plugins[0], own }] };
+    const pages = {
+      'the consent dialog': consentBody(inspect.sheet, { own }),
+      'the offer': offerDetail(readyUi({ offer, inspect: { 'acme/standup': { ...inspect, ...names, own } } })),
+      'the offer before its sheet is read': offerDetail(readyUi({ offer, catalogs: { acme: listed } })),
+      'its page': installedDetail(readyUi({ installed: [{ ...row, ...names, own }] }), own === true ? row.id : 'codemie', null),
+    };
+    for (const [where, html] of Object.entries(pages)) {
+      assert.deepEqual(notes(html), want, `${where}, own: ${own}`);
+      assert.equal(html.includes(OWN), own === true, where);
+    }
+  }
+
+  // Each dialog that asks for agreement says it of the plugin it is about: an update comes from where it came from.
+  let modal;
+  let installed = [];
+  const answers = {
+    installed: () => installed, markets: () => contract('plugins-markets'), catalog: () => catalog, inspect: () => ({ ...inspect, own: installed[0].own }),
+    update: () => contract('plugins-update-needs-consent'), set_enabled: () => contract('plugins-enable-needs-consent'), set_grant: () => contract('plugins-set-grant-needs-consent'),
+  };
+  const c = createPluginsController({
+    request: async op => answers[op](), render: () => {}, toast: () => {},
+    openModal: opts => { modal = opts; return { querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} }; },
+  });
+  for (const [own, want] of [[true, calm], [false, warned]]) {
+    installed = [{ ...row, own }];
+    await c.load();
+    await c.handle('plugin-offer', { dataset: { pluginId: 'standup', market: 'acme' } });
+    for (const action of ['plugin-install', 'plugin-update', 'plugin-enable', 'plugin-reply-text']) {
+      modal = null;
+      await c.handle(action, { dataset: { pluginId: 'standup', market: 'acme' }, checked: true });
+      assert.deepEqual(notes(modal.body), want, `${action}, own: ${own}`);
+    }
+  }
+});
+
+test('where a plugin comes from stands above everything the plugin itself says or draws', () => {
+  // A stranger's card and summary can have the same words in the same look.
+  const COPY = 'From CodeMie’s own marketplace · it gets the access you approve';
+  const [row] = contract('plugins-installed');
+  const html = installedDetail(readyUi({ installed: [{ ...row, summary: COPY }] }), row.id, { card: true, sections: [], palette: [], error: '' });
+  const at = ['class="ws-plugin-head"', UNVERIFIED, COPY, 'data-plugin-slot="standup"', '>Access<'].map(x => html.indexOf(x));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, Connect's line, its summary, its card, Access: ${at}`);
+  assert.equal(html.split('ws-origin').length, 2, 'once');
+  const inspect = { ...contract('plugins-inspect'), summary: COPY };
+  const offer = offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': inspect } }));
+  assert.ok(offer.indexOf(UNVERIFIED) > 0 && offer.indexOf(UNVERIFIED) < offer.indexOf(COPY), 'an offer too');
+});
+
+test('a plugin with the id of an offer that came from elsewhere doesn’t pass for the offered one', () => {
+  const [row] = contract('plugins-installed');
+  const catalog = contract('plugins-catalog');
+  const listed = { ...catalog, plugins: [{ ...catalog.plugins[0], own: true, installed: '1.0.0' }] };
+  const inspect = { ...contract('plugins-inspect'), own: true, installed: '1.0.0' };
+  const seen = (p, more = {}) => {
+    const ui = readyUi({ installed: p ? [p] : [], catalogs: { acme: listed }, offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': { ...inspect, ...more } } });
+    const list = pluginsPanel({ ...ui, offer: null });
+    return { card: list.slice(list.indexOf('<article')), page: offerDetail(ui), early: offerDetail({ ...ui, inspect: {} }) };
+  };
+  const here = seen(row);
+  for (const html of Object.values(here)) {
+    assert.match(html, /ws-badge-success[^>]*>(?:(?!<\/span>).)*Installed 1\.0\.0/s);
+    assert.doesNotMatch(html, /Installed from|with this id/);
+  }
+  const others = [
+    [{ market: 'strangers', source: '/Users/qa/<b>x</b>' }, 'Installed from strangers', 'A plugin with this id is installed, from strangers · /Users/qa/&lt;b&gt;x&lt;/b&gt;. Remove it first to install this one.'],
+    // A marketplace that was removed, and its name given to another one, or to another branch.
+    [{ source: 'https://github.com/acme-corp/connect-plugins' }, 'Already installed', 'A plugin with this id is installed, from acme · https://github.com/acme-corp/connect-plugins. Remove it first to install this one.'],
+    // Taken back after a reset.
+    [{ market: '', source: '' }, 'Already installed', 'A plugin with this id is installed, and Connect doesn’t know where it came from. Remove it first to install this one.'],
+  ];
+  for (const [from, badge, why] of others) {
+    const { card, page, early } = seen({ ...row, ...from });
+    for (const html of [card, page, early]) {
+      assert.match(html, new RegExp(`ws-badge-neutral[^>]*>${badge}<`), html);
+      assert.doesNotMatch(html, /Installed 1\.0\.0|data-action="plugin-(install|update)"/);
+    }
+    assert.ok(page.includes(why), page);
+    // The catalog was read before it was installed: Install would be refused all the same.
+    assert.doesNotMatch(seen({ ...row, ...from }, { installed: null }).page, /data-action="plugin-install"/);
+    // To remove it wouldn't help where this one can't be installed.
+    assert.doesNotMatch(seen({ ...row, ...from }, { installable: false, reason: 'No.' }).page, /Remove it first/);
+  }
+});
+
+test('while a plugin’s page is starting its settings have no fields yet', () => {
+  const starting = { loaded: true, ready: false, error: '', card: false, sections: [], palette: [] };
+  const page = (p, status) => installedDetail(readyUi({ installed: [p] }), 'obsidian', status);
+  const html = page(knowledge(), starting);
+  assert.match(html, /role="status"[^>]*>Its page is starting…</);
+  assert.doesNotMatch(html, /data-form="plugin-setting"|data-action="plugin-setting-toggle"/);
+  assert.match(html, /data-form="plugin-addresses"/, 'only Connect takes addresses');
+  // Not when it runs, has failed, has no page here, or is off; and not for one without settings.
+  for (const [p, status] of [[knowledge(), { ...starting, ready: true }], [knowledge(), { ...starting, error: 'It broke' }], [knowledge(), null], [knowledge(), { ...starting, loaded: false }], [knowledge({ enabled: false }), starting]]) {
+    const all = page(p, status);
+    assert.doesNotMatch(all, /is starting/);
+    assert.match(all, /data-form="plugin-setting"/);
+  }
+  assert.doesNotMatch(page(knowledge({ settings: [] }), starting), /is starting|Its settings/);
 });
 
 test('update and turning on ask again when the sheet changed', async () => {
@@ -252,6 +370,27 @@ test('its page in Settings → Plugins says which section sets a setting, and dr
     assert.match(all, /data-form="plugin-addresses" data-plugin-id="obsidian" data-key="web_sites"/);
     assert.doesNotMatch(all, /Set in Knowledge/);
   }
+});
+
+test('the settings a plugin’s card names stand under it on the plugin’s own page', () => {
+  const ui = readyUi({ installed: [knowledge()] });
+  const status = { card: true, cardSettings: [{ key: 'loud', draw: true }, { key: 'skills', draw: false }], sections: [], palette: [], error: '' };
+  const html = installedDetail(ui, 'obsidian', status);
+  assert.ok(escaped(html), html);
+  assert.doesNotMatch(html, /data-key="skills"/, 'the card takes it in its own flow');
+  assert.doesNotMatch(html, /Set in /, 'and nothing points elsewhere');
+  const at = ['class="ws-plugin-head"', 'Unverified package', 'data-plugin-slot="obsidian"', 'data-key="loud"', '>Access<', 'data-action="plugin-remove"'].map(x => html.indexOf(x));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `head, where it is from, its card, its settings, Access, Remove: ${at}`);
+  // The rest keeps its field, and one that a section shows as well stands here.
+  const some = installedDetail(ui, 'obsidian', { ...status, cardSettings: [{ key: 'loud', draw: true }], sections: claiming([...both, { key: 'loud', draw: true }]) });
+  assert.match(some, /data-key="loud"/);
+  assert.match(some, /Set in Knowledge/);
+  // With all of them in the card there is no box for the others.
+  const own = installedDetail(readyUi({ installed: [knowledge({ addresses: [] })] }), 'obsidian', { ...status, cardSettings: ['skills', 'loud'].map(key => ({ key, draw: false })) });
+  assert.doesNotMatch(own, /Its settings/);
+  // Off, its card isn't there, and every setting is drawn here.
+  const off = installedDetail(readyUi({ installed: [knowledge({ enabled: false })] }), 'obsidian', status);
+  assert.match(off, /data-key="skills"/);
 });
 
 test('Connect’s fields save a setting and tell its frame which one', async () => {

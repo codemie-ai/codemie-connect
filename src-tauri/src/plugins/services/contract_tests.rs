@@ -3,7 +3,7 @@
 //! plugin gets from Connect (`code: message`), and the keys and types of each answer the plugin's
 //! test fakes (`tests/helpers/fake-ctx.mjs` in echo-plugins) give, against Connect's real answer.
 use super::testing::{shape, Env};
-use super::{claude, http, skills, vault_git};
+use super::{claude, codemie, http, skills, vault_git};
 use crate::ai::fake::FakeRunner;
 use crate::plugins::host::HostError;
 use serde_json::{json, Value};
@@ -270,6 +270,52 @@ async fn ctx_exposes_scripts_run_in_quickjs() {
     assert_eq!(
         host.call("probe", "check", Value::Null).await.unwrap(),
         json!("function")
+    );
+}
+
+/// `ctx.codemie.call` in main.js gives what the plugin's page gets, or an error the host half
+/// knows.
+#[tokio::test]
+async fn ctx_codemie_call_answers_main_js_as_the_page() {
+    use codemie::testing::{all, call, signed_in, Answer, Server};
+    let server = Server::codemie_with(|r| match r.path() {
+        "/v1/conversations" => Answer::json(json!([{"id": "c-1", "name": "Release notes"}])),
+        "/v1/analytics/budget_usage" => Answer::json(json!({"data": {"rows": []}, "metadata": {}})),
+        _ => Answer::error(404, "Not found"),
+    })
+    .await;
+    let env = signed_in(&server, "mira");
+    let main = r#"
+        export function apply(ctx) {
+          ctx.command('ask', async ([op, args]) => {
+            try { return { value: await ctx.codemie.call(op, args) } }
+            catch (e) { return { code: e.code, message: e.message } }
+          })
+        }
+    "#;
+    let p = env.plugin_with("codemie", all(), json!([]), json!([]), &[("main.js", main)]);
+    let host = crate::plugins::host::PluginHost::new(env.services.clone());
+    let grants = crate::plugins::host::Grants::default();
+    host.load("codemie", &p.dir.join("main.js"), grants)
+        .await
+        .unwrap();
+    for (op, args) in [
+        ("account.get", Value::Null),
+        ("chat.list", json!({})),
+        ("chat.running", json!({})),
+        ("analytics.get", json!({"report": "budgets"})),
+    ] {
+        let page = call(&env, op, args.clone()).await.unwrap();
+        let main = host.call("codemie", "ask", json!([op, args])).await;
+        assert_eq!(main, Ok(json!({ "value": page })), "{op}");
+    }
+    let send = json!(["chat.send", {"assistant": "a-1", "text": "Hello"}]);
+    assert_eq!(
+        host.call("codemie", "ask", send).await,
+        Ok(json!({
+            "code": "permission",
+            "message": "permission: codemie plugin can't make the CodeMie call “chat.send” in the background",
+        }))
     );
 }
 

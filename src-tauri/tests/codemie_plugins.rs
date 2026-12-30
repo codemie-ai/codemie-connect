@@ -14,7 +14,7 @@ use app_lib::plugins::manager::PluginManager;
 use app_lib::plugins::market;
 use app_lib::plugins::registry::PluginPaths;
 use app_lib::plugins::services::Outside;
-use app_lib::testing::{self, FakeGh, FakeRunner, HttpClient, Picked};
+use app_lib::testing::{self, FakeGh, FakeRunner, HttpClient, Opened, Picked};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -54,6 +54,7 @@ async fn meeting_recorder_turns_recording_on() {
         picker: Arc::new(Picked::default()),
         signin: Arc::new(FakeGh::default()),
         http,
+        codemie: Arc::new(Opened::default()).wire(&core.paths.private),
     };
     let manager = PluginManager::new(core.clone(), outside, Limits::default());
     manager.reload().await;

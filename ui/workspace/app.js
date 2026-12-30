@@ -4,7 +4,7 @@
 import { createStore, escapeHtml as e, refreshDelay } from './store.js';
 import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } from './updates-model.js';
 import { icon } from './icons.js';
-import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
+import { badge, button, toast, openModal, confirmModal, onModalOpen, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
 import { active, decisions, connectionState, records, LANES, messageTitle, collapseChats, messageKey, conversation, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryJob, summaryFor } from './selectors.js';
 import { askCommitment, askCommitmentId } from './summary-state.js';
@@ -57,6 +57,7 @@ import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
+import { createCodemieDialogs } from '../plugins/codemie-dialogs.js';
 import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
@@ -207,6 +208,9 @@ function claudeProfileReady() {
 }
 let legacyModule;
 let ready = false;
+// Focus that only moved into a plugin's frame and back never left Connect: refreshing then would
+// redraw the page between a click's mousedown and mouseup, and the click would be lost.
+let focusInPluginFrame = false;
 let deferredNotification;
 let calendarScrollKey = '';
 let noteTimer;
@@ -487,6 +491,8 @@ function announce(text) {
   setTimeout(() => { live.textContent = text; }, 30);
 }
 
+// The page the last render drew.
+let drawnPage = '';
 async function render() {
   if (layoutDrag) {
     heldRender = true;
@@ -508,7 +514,10 @@ async function render() {
   heldRender = false;
   // A ⋯ menu or a folding section the user opened stays open through an update (a minute tick,
   // a new snapshot, a button clicked inside it).
-  const openMenus = [...root.querySelectorAll('details[open][data-menu]')].map(d => d.dataset.menu);
+  // On another page none does: the header's menus are there too.
+  const page = JSON.stringify([state.route, state.settingsTab, state.pluginPath, state.pluginPage?.id, state.pluginPage?.activity, state.pluginBoard]);
+  const openMenus = page === drawnPage ? [...root.querySelectorAll('details[open][data-menu]')].map(d => d.dataset.menu) : [];
+  drawnPage = page;
   const saved = captureScroll();
   const s = snap();
   applyTheme(s.settings.theme);
@@ -576,6 +585,8 @@ async function render() {
   if (state.route === 'inbox' && drawMailFrames()) queueMicrotask(() => render().catch(fail));
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
   if (state.route === 'inbox') rememberDraftBaseline(s);
+  // So has a plugin's card: without it the page is too short for where it was scrolled to.
+  pluginHost?.place();
   restoreScroll(saved);
   measureToday();
   // A background update keeps keyboard focus on the same control, and only on that one: when
@@ -645,6 +656,7 @@ function renderSheet() {
     host?.querySelector('.cm-sheet')?.remove();
     root.inert = false;
     if (pluginLayer) pluginLayer.inert = false;
+    coverPlugins();
     return;
   }
   if (!host) {
@@ -672,9 +684,15 @@ function renderSheet() {
   if (refocus) soleMatch(sheetEl, refocus)?.focus({ preventScroll: true });
   // Opening (or a focus left behind on a control that is gone): the panel takes focus.
   if (opening || !sheetEl.contains(document.activeElement)) sheetEl.querySelector('.cm-sheet-panel')?.focus({ preventScroll: true });
+  coverPlugins();
 }
 
 const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
+
+/** Tells the plugin frames which dialog has the keyboard: the one on top, else the sheet. */
+function coverPlugins() {
+  pluginHost?.cover([...document.querySelectorAll('.ws-modal[open]')].at(-1) || document.querySelector('#cm-sheet-host .cm-sheet'));
+}
 
 /** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
 function recordingSheet() {
@@ -964,7 +982,7 @@ function pluginPageHtml() {
   const status = pluginHost?.status(p.id);
   const page = (pluginHost?.activities() || []).find(a => a.plugin === p.id && a.id === p.activity);
   if (page || (status && status.loaded && !status.ready && !status.error)) return `<div class="ws-plugin-page" data-plugin-slot="${e(p.id)}"></div>`;
-  const why = !status ? 'Its plugin is off or not installed.' : status.error ? `Its plugin didn’t start: ${status.error}` : 'Its plugin doesn’t have this page any more.';
+  const why = !status ? 'Its plugin is off or not installed.' : status.error ? `Its plugin ${status.stopped ? 'isn’t running' : 'didn’t start'}: ${status.error}` : 'Its plugin doesn’t have this page any more.';
   return `<div class="ws-plugin-missing"><div class="ws-empty"><span class="ws-empty-icon">${icon('puzzle')}</span><strong>This page isn’t available</strong><p>${e(why)}</p><div class="ws-actions">${button('Settings → Plugins', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'plugins' } })}</div></div></div>`;
 }
 
@@ -1060,9 +1078,11 @@ function terminalLayout() {
 }
 
 /** A plugin's page asks to add a skill to the user's own Claude Code (or take out one it added):
- *  Connect asks first, showing the skill's name, description and place. Resolves to the answer. */
+ *  Connect asks first, showing the skill's name, description and place. Resolves to the answer,
+ *  or to null while another dialog is open: nobody is asked then, as for a link. */
 function confirmPluginSkill({ op, plugin, name, description = '', path = '', replaces = false }) {
   return new Promise(resolve => {
+    if (modalOpen()) return resolve(null);
     if (recovering) return resolve(false);
     let answered = false;
     const done = yes => { if (!answered) { answered = true; resolve(yes); } };
@@ -1081,7 +1101,8 @@ function confirmPluginSkill({ op, plugin, name, description = '', path = '', rep
 }
 
 /** A plugin asks for the address of one web page to read (`http.askAddress`): Connect's own box,
- *  never the plugin's page. The answer goes to Rust, which lets that one read through. */
+ *  never the plugin's page. The answer goes to Rust, which lets that one read through: none while
+ *  another dialog is open. */
 function askPluginAddress({ ask, plugin }) {
   let answered = false;
   const answer = url => {
@@ -1089,7 +1110,7 @@ function askPluginAddress({ ask, plugin }) {
     answered = true;
     invoke('plugins_request', { op: 'address_answer', data: { ask, url } }).catch(() => {});
   };
-  if (recovering) return answer(null);
+  if (modalOpen() || recovering) return answer(null);
   openModal({
     title: 'Read a web page', size: 'sm', submit: 'Read it', guard: true,
     body: `<p class="ws-modal-text">${e(plugin)} asks for the address of a web page to fetch once. Type or paste it:</p>
@@ -3217,6 +3238,7 @@ document.addEventListener('toggle', ev => {
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu) other.removeAttribute('open');
   // The Record menu opened: its one-time hint goes, now and for good.
   if (menu.dataset.menu === 'rec-mic' && recordingUi?.menuOpened()) for (const el of document.querySelectorAll('.rec-hint')) el.remove();
+  keepMenuKeys();
 }, true);
 document.addEventListener('click', ev => {
   for (const menu of document.querySelectorAll('details.ws-menu[open]')) if (!menu.contains(ev.target)) menu.removeAttribute('open');
@@ -3236,6 +3258,18 @@ document.addEventListener('keydown', ev => {
   menu.removeAttribute('open');
   menu.querySelector('summary')?.focus();
 }, true);
+// Over a plugin's page an open menu has the keyboard, or Escape would go to the page: a frame that
+// had it, or takes it by script, gives it back (heard on the window's `blur`, below). Tab out of the
+// menu into the page closes the menu.
+let tabbedAt = -Infinity;
+document.addEventListener('keydown', ev => { if (ev.key === 'Tab') tabbedAt = performance.now(); }, true);
+function keepMenuKeys() {
+  const menu = root.querySelector('details.ws-menu[open]');
+  if (!menu || modalOpen() || sheetOpen() || !document.activeElement?.matches?.('iframe[data-plugin-frame]')) return;
+  if (performance.now() - tabbedAt < 1000) return menu.removeAttribute('open');
+  focusInPluginFrame = document.hasFocus();
+  menu.querySelector('summary')?.focus({ preventScroll: true });
+}
 
 // Tasks: Escape closes quick add, then the drawer; Enter adds a quick task or leaves the drawer's
 // title or typed due date (which then saves).
@@ -3435,6 +3469,7 @@ function renderRecovery() {
   document.querySelector('#cm-sheet-host .cm-sheet')?.remove();
   document.querySelector('.ws-plugin-layer')?.removeAttribute('inert');
   root.inert = false;
+  coverPlugins();
   root.dataset.route = 'recovery';
   root.innerHTML = recoveryPage(recoveryView);
 }
@@ -3729,6 +3764,7 @@ async function boot() {
     onCopy: text => navigator.clipboard.writeText(text).then(() => toast('Copied.', 'success'), fail),
     onOpen: confirmPluginLink,
     confirmSkill: confirmPluginSkill,
+    codemieDialogs: createCodemieDialogs({ openModal, canAsk: () => !recovering }),
     onSlots: () => { if (state.route === 'meetings') pluginsChanged(); },
     onCall: folder => openMeetingFolder(folder),
   }).mount(document.body);
@@ -3749,7 +3785,9 @@ async function boot() {
     const old = localPref('cm-theme', '');
     await store.mutate('settings_update', { theme: ['light', 'dark'].includes(old) ? old : 'system', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
   }
+  onModalOpen(coverPlugins);
   onModalClose(() => {
+    coverPlugins();
     if (modalOpen()) return;
     if (!editing()) render().catch(fail);
     flushNotification();
@@ -3859,11 +3897,9 @@ async function boot() {
       .then(files => { if (pluginHost?.shown()?.id === shown.id) pluginHost.dropFiles(shown.id, files); })
       .catch(fail);
   });
-  // Focus that only moved into a plugin's frame and back never left Connect: refreshing then would
-  // redraw the page between a click's mousedown and mouseup, and the click would be lost.
-  let focusInPluginFrame = false;
   window.addEventListener('blur', () => setTimeout(() => {
     focusInPluginFrame = document.hasFocus() && !!document.activeElement?.matches?.('iframe[data-plugin-frame]');
+    keepMenuKeys();
   }));
   window.addEventListener('focus', () => {
     if (focusInPluginFrame) {

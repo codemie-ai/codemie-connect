@@ -13,6 +13,7 @@
 //! - `data/<id>/`: a plugin's own data, kept on remove unless the user asks
 //!
 //! A plugin's secrets live outside it, in `<private root>/credentials/plugins/<id>/`.
+use crate::recording::speech::models::models_dir;
 use crate::workspace::models::{Result, WorkspaceError};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,8 @@ pub struct PluginPaths {
     pub root: PathBuf,
     /// `<private root>/credentials/plugins`.
     pub secrets: PathBuf,
+    /// `<private root>`.
+    private: PathBuf,
 }
 
 impl PluginPaths {
@@ -54,7 +57,16 @@ impl PluginPaths {
         Self {
             root: data_root.join("plugins"),
             secrets: private_root.join("credentials").join("plugins"),
+            private: private_root.to_path_buf(),
         }
+    }
+    /// Connect's own folders: plugins and what they may do, the user's sign-ins, the models its
+    /// speech library reads, and the programs it starts or loads.
+    pub fn own(&self) -> Vec<PathBuf> {
+        let mut own = vec![self.root.clone(), self.private.clone()];
+        own.extend(self.root.parent().map(models_dir));
+        own.extend(crate::commands::runtime::program_dirs());
+        own
     }
     pub fn registry(&self) -> PathBuf {
         self.root.join("registry.json")
@@ -78,6 +90,17 @@ impl PluginPaths {
     /// A plugin's secrets. `id` must be a valid plugin id.
     pub fn secrets_of(&self, id: &str) -> PathBuf {
         self.secrets.join(id)
+    }
+    /// The CodeMie account Connect is signed in to, for every plugin that may use it.
+    pub fn codemie_account(&self) -> PathBuf {
+        self.private
+            .join("credentials")
+            .join("codemie")
+            .join("account.json")
+    }
+    /// What Connect notes for its CodeMie service, none of it a secret.
+    pub fn codemie_state(&self) -> PathBuf {
+        self.private.join("codemie")
     }
 
     /// Creates the `plugins` folder inside an existing data root, never the data root itself: a
@@ -214,6 +237,13 @@ impl Market {
         let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
         format!("{}-{hex}", self.name)
     }
+}
+
+/// Whether what came from the marketplace of this name and source (`Source::text`) is CodeMie's
+/// own: the built-in one, as it is there. Any other ref of its repository can be a stranger's pull
+/// request.
+pub fn is_own(market: &str, source: &str) -> bool {
+    market == CODEMIE_NAME && source == Source::codemie().text()
 }
 
 /// One installed plugin.

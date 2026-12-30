@@ -17,15 +17,20 @@
 //!   `<data root>/plugins/installed/<id>/<version>/<path>`: the version the registry records,
 //!   while the plugin is enabled (`registry::active_version`).
 //!
+//! A frame has no network of its own: its CSP lets it load only the plugin's files, `navigation`
+//! lets it go nowhere else, and `frame_network` closes what WebKit does over the network without
+//! asking either. Until that is closed for a webview, its frames get a page that says why not.
+//!
 //! Every response carries a CSP and `nosniff`. Files also carry
 //! `Access-Control-Allow-Origin: null`: a sandboxed frame has an opaque origin, and module scripts
 //! load in CORS mode. Serving never makes a frame trusted; the sandbox, the CSP, the navigation
 //! guard and `caller` keep plugin code away from Connect's commands.
 use super::registry::PluginPaths;
+use crate::frame_network;
 use crate::workspace::WorkspaceState;
 use std::path::PathBuf;
 use tauri::http::header::{
-    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    HeaderValue, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
     X_CONTENT_TYPE_OPTIONS,
 };
 use tauri::http::{Method, Request, Response, StatusCode, Uri};
@@ -38,15 +43,18 @@ pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(target_os = "macos");
 pub const HOST_DIR: &str = "__host";
 /// The policy of every refusal.
 const REFUSED_CSP: &str = "default-src 'none'";
+/// The policy of [`shut`]'s page, whose one script is Connect's.
+const SHUT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'";
 
 /// The policy of a plugin's files: DESIGN 7.3's, with `'self'` spelled out as the plugin's own
 /// origin. WebKit matches `'self'` against the document's origin, which in a sandboxed frame is
 /// opaque, so `'self'` admits nothing there: the native isolation smoke saw the shim's own module
-/// script blocked. Naming the origin is what `'self'` was meant to say.
+/// script blocked. Naming the origin is what `'self'` was meant to say. Media and objects, a
+/// plugin's own files too, bring players and viewers of the system's; no plugin page needs them.
 pub fn frame_csp(origin: &str) -> String {
     format!(
         "default-src {origin}; script-src {origin}; style-src {origin} 'unsafe-inline'; \
-         img-src {origin} data:; connect-src 'none'"
+         img-src {origin} data:; connect-src 'none'; media-src 'none'; object-src 'none'"
     )
 }
 
@@ -294,24 +302,50 @@ pub fn handle<R: Runtime>(
     responder: UriSchemeResponder,
 ) {
     let app = ctx.app_handle().clone();
+    let webview = ctx.webview_label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let roots = app_roots(&app);
-        responder.respond(answer(&req, roots.as_ref(), PLUGIN_FRAMES_SUPPORTED));
+        let closed = || frame_network::closed(&webview);
+        responder.respond(answer(
+            &req,
+            roots.as_ref(),
+            PLUGIN_FRAMES_SUPPORTED,
+            closed,
+        ));
     });
 }
 
-/// `serve`, unless plugin frames aren't supported here (404) or the data folder wasn't resolved
-/// (503).
+/// `serve`, unless plugin frames aren't supported here (404), the network isn't closed to them
+/// ([`shut`]) or the data folder wasn't resolved (503).
 fn answer(
     req: &Request<Vec<u8>>,
     roots: Option<&PluginRoots>,
     supported: bool,
+    closed: impl FnOnce() -> Result<(), &'static str>,
 ) -> Response<Vec<u8>> {
-    match (supported, roots) {
-        (false, _) => refuse(StatusCode::NOT_FOUND),
-        (true, None) => refuse(StatusCode::SERVICE_UNAVAILABLE),
-        (true, Some(roots)) => serve(req, roots),
+    if !supported {
+        return refuse(StatusCode::NOT_FOUND);
     }
+    if let Err(why) = closed() {
+        return shut(why);
+    }
+    match roots {
+        None => refuse(StatusCode::SERVICE_UNAVAILABLE),
+        Some(roots) => serve(req, roots),
+    }
+}
+
+/// A page that runs nothing of the plugin's and tells the window why there is none of its own.
+fn shut(why: &str) -> Response<Vec<u8>> {
+    let mut res = respond(
+        StatusCode::SERVICE_UNAVAILABLE,
+        mime("shut.html"),
+        frame_network::shut_page(why).into(),
+        None,
+    );
+    res.headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(SHUT_CSP));
+    res
 }
 
 /// A file of the bundled shim by its exact asset key. Tauri's resolver falls back to
@@ -471,19 +505,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn folder_images_come_only_from_a_granted_folder_of_the_frames_own_plugin() {
-        let f = fixture();
-        let root = (f.roots.granted_roots)("hello").unwrap().remove(0);
-        let enc: String = root
-            .bytes()
+    /// A folder as one segment of an address.
+    fn encoded(root: &str) -> String {
+        root.bytes()
             .map(|b| match b {
                 b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
                     (b as char).to_string()
                 }
                 _ => format!("%{b:02X}"),
             })
-            .collect();
+            .collect()
+    }
+
+    /// One that was given before Connect's own data came there.
+    #[test]
+    fn no_image_comes_from_a_folder_with_connects_own_data() {
+        use crate::plugins::install::{install, sheet_hash, Agreement};
+        use crate::plugins::testkit::{self, manifest};
+        let env = testkit::env();
+        testkit::local_market(&env, &[manifest("hello", "1.0.0")]);
+        let nothing = Agreement {
+            keys: &[],
+            sheet_hash: &sheet_hash(&[]),
+        };
+        install(&env.paths, "local", "hello", nothing).unwrap();
+        let data = env.paths.root.parent().unwrap();
+        let vault = env.dir.path().join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let [vault, data] = [vault.as_path(), data].map(|dir| {
+            fs::write(dir.join("chart.png"), b"\x89PNG").unwrap();
+            dunce::canonicalize(dir).unwrap().display().to_string()
+        });
+        let own = env.paths.data_of("hello");
+        fs::create_dir_all(&own).unwrap();
+        let noted = serde_json::json!([vault, data]);
+        fs::write(own.join("folders.json"), noted.to_string()).unwrap();
+        let roots = registry_roots(env.paths.clone(), Box::new(|_| None));
+        for (root, status) in [(vault, 200), (data, 404)] {
+            let enc = encoded(&root);
+            let url = format!("connect-plugin://hello/__host/plugin/hello/folder/{enc}/chart.png");
+            assert_eq!(get(&roots, &url).status(), status, "{root}");
+        }
+    }
+
+    #[test]
+    fn folder_images_come_only_from_a_granted_folder_of_the_frames_own_plugin() {
+        let f = fixture();
+        let root = (f.roots.granted_roots)("hello").unwrap().remove(0);
+        let enc = encoded(&root);
         let url =
             |rest: &str| format!("connect-plugin://hello/__host/plugin/hello/folder/{enc}/{rest}");
         let ok = get(&f.roots, &url("Files/chart.png"));
@@ -659,13 +728,14 @@ mod tests {
         // DESIGN 7.3's policy, with 'self' spelled out as the plugin's own origin: WebKit matches
         // 'self' against a sandboxed frame's opaque origin, so 'self' allows nothing there.
         let design = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                      img-src 'self' data:; connect-src 'none'";
+                      img-src 'self' data:; connect-src 'none'; media-src 'none'; object-src 'none'";
         assert_eq!(frame_csp(mac), design.replace("'self'", mac));
         assert_eq!(
             frame_csp(mac),
             "default-src connect-plugin://hello; script-src connect-plugin://hello; \
              style-src connect-plugin://hello 'unsafe-inline'; \
-             img-src connect-plugin://hello data:; connect-src 'none'"
+             img-src connect-plugin://hello data:; connect-src 'none'; media-src 'none'; \
+             object-src 'none'"
         );
         let head = Request::head("connect-plugin://hello/client.js")
             .body(Vec::new())
@@ -705,10 +775,33 @@ mod tests {
             "connect-plugin://hello/__host/frame.html",
         ] {
             let req = Request::get(uri).body(Vec::new()).unwrap();
-            let res = answer(&req, Some(&f.roots), false);
+            let res = answer(&req, Some(&f.roots), false, || Ok(()));
             assert_eq!(res.status(), 404, "{uri}");
             assert!(res.body().starts_with(b"Not Found"), "{uri}");
-            assert_eq!(answer(&req, Some(&f.roots), true).status(), 200, "{uri}");
+            let res = answer(&req, Some(&f.roots), true, || Ok(()));
+            assert_eq!(res.status(), 200, "{uri}");
+        }
+    }
+
+    #[test]
+    fn a_frame_gets_nothing_of_its_plugin_until_the_network_is_closed_to_it() {
+        let f = fixture();
+        for uri in [
+            "connect-plugin://hello/__host/frame.html",
+            "connect-plugin://hello/__host/probe.js",
+            "connect-plugin://hello/client.js",
+            "connect-plugin://nobody/x",
+        ] {
+            let req = Request::get(uri).body(Vec::new()).unwrap();
+            let res = answer(&req, Some(&f.roots), true, || Err("This Mac is too old."));
+            assert_eq!(res.status(), 503, "{uri}");
+            let page = frame_network::shut_page("This Mac is too old.");
+            assert!(page.contains("This Mac is too old."));
+            assert_eq!(res.body(), page.as_bytes(), "{uri}");
+            let headers = res.headers();
+            assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(headers[CONTENT_SECURITY_POLICY], SHUT_CSP);
+            assert!(!headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
         }
     }
 
@@ -717,7 +810,7 @@ mod tests {
         let req = Request::get("connect-plugin://hello/__host/frame.html")
             .body(Vec::new())
             .unwrap();
-        let res = answer(&req, None, true);
+        let res = answer(&req, None, true, || Ok(()));
         assert_eq!(res.status(), 503);
         assert_eq!(header(&res, "access-control-allow-origin"), None);
     }

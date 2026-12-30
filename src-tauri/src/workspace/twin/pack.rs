@@ -7,7 +7,7 @@
 use crate::plugins::manifest::{manifest_path, parse_manifest};
 use crate::plugins::registry::{PluginPaths, Registry};
 use crate::plugins::services::claude::refuse_redirecting;
-use crate::plugins::services::fs::granted_roots;
+use crate::plugins::services::fs::noted_roots;
 use crate::storage::location::write_atomic;
 use crate::workspace::models::{now, Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
@@ -268,7 +268,8 @@ fn require_valid_slug(slug: &str) -> Result<()> {
 }
 
 /// Discovers granted vault folders from enabled Knowledge plugins (`id` is `"knowledge"` or
-/// `"obsidian"`, or manifest `uses.knowledge` is declared).
+/// `"obsidian"`, or manifest `uses.knowledge` is declared). A vault can hold Connect's data folder,
+/// and then plugins don't get it; what Reply Twin may use of it, `resolve_pack` checks.
 pub fn discover_knowledge_vaults(data_root: &Path, private_root: &Path) -> Vec<PathBuf> {
     let paths = PluginPaths::new(data_root, private_root);
     let Ok(reg) = Registry::load(&paths) else {
@@ -283,7 +284,7 @@ pub fn discover_knowledge_vaults(data_root: &Path, private_root: &Path) -> Vec<P
         if !is_knowledge_plugin(id, &pkg_dir) {
             continue;
         }
-        for root_str in granted_roots(&paths, id) {
+        for root_str in noted_roots(&paths, id) {
             if root_str.is_empty() {
                 continue;
             }
@@ -1633,6 +1634,47 @@ mod tests {
             let err = read_playbook(&status, "leak").unwrap_err();
             assert_eq!(err.code, "permission_required");
         }
+    }
+
+    /// The data folder can lie in the user's vault. No plugin gets such a folder, but Reply Twin is
+    /// Connect's own, and looks for itself at what it may use.
+    #[test]
+    fn a_vault_that_holds_connects_data_folder_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let data = vault.join("CodeMie Connect Data");
+        let priv_root = tmp.path().join("priv");
+        std::fs::create_dir_all(vault.join("knowledge/profile")).unwrap();
+        write_enabled_knowledge_registry(&data, "knowledge");
+        let vault = dunce::canonicalize(&vault).unwrap();
+        let paths = PluginPaths::new(&data, &priv_root);
+        let own = paths.data_of("knowledge");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("folders.json"), json!([vault]).to_string()).unwrap();
+
+        let for_plugins = crate::plugins::services::fs::granted_roots(&paths, "knowledge");
+        assert!(for_plugins.is_empty(), "{for_plugins:?}");
+        assert_eq!(
+            discover_knowledge_vaults(&data, &priv_root),
+            std::slice::from_ref(&vault)
+        );
+        let status = resolve_pack(&data, &priv_root, None).unwrap();
+        assert_eq!(status.mode, SkillMode::KnowledgeVault);
+        assert_eq!(status.root, vault);
+        assert!(status.primary_available);
+
+        // One with Connect's private folder in it stays shut, and that is said.
+        let priv_root = vault.join("private");
+        std::fs::create_dir_all(&priv_root).unwrap();
+        let pref = SkillSourcePref {
+            mode: Some(SkillMode::KnowledgeVault),
+            vault_root: None,
+            extra_dirs: Vec::new(),
+            sync_claude_home: false,
+        };
+        let status = resolve_pack(&data, &priv_root, Some(&pref)).unwrap();
+        assert!(!status.primary_available);
+        assert!(status.warnings[0].contains("private or credential storage"));
     }
 
     #[test]

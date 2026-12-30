@@ -1,6 +1,7 @@
 //! The main window shows only Connect's own pages. Anything else (a link Claude wrote, a drag of
 //! a link, "Open Link" in a context menu) must never replace the app in its window; external
 //! links open in the browser through the workspace's `open_source` path instead.
+use crate::frame_network;
 use tauri::{plugin::TauriPlugin, Runtime, Url};
 
 /// Whether a navigation stays inside the app: Connect's own page (`plugins::caller::is_app_page`:
@@ -73,9 +74,12 @@ pub fn link_target(url: &Url) -> Option<String> {
 }
 
 /// A plugin that refuses (and logs) every navigation of any webview that leaves the app; a
-/// message's link ([`LINK_SCHEME`]) opens in the browser instead.
+/// message's link ([`LINK_SCHEME`]) opens in the browser instead. It also closes to plugin frames
+/// what WebKit does over the network without a navigation (`frame_network`).
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
+        .js_init_script_on_all_frames(frame_network::SCRIPT)
+        .on_webview_ready(frame_network::close)
         .on_navigation(|_, url| {
             if let Some(target) = link_target(url) {
                 // `open` waits for Launch Services: off the main thread, which asks this.
@@ -165,6 +169,14 @@ mod tests {
         ] {
             assert_eq!(target(&refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn the_guard_puts_the_frame_script_into_every_frame() {
+        use tauri::plugin::Plugin;
+        let script = guard::<tauri::Wry>().initialization_script_2().unwrap();
+        assert_eq!(script.script, frame_network::SCRIPT);
+        assert!(!script.for_main_frame_only);
     }
 
     #[test]

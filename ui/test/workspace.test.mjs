@@ -828,8 +828,10 @@ test('Today shows the live meeting, a join action, attention and commitments', (
   assert.ok(!m.timed.some(t => t.record.id === 'ev-cancelled'), 'cancelled events are hidden');
 });
 
-test('Today stays calm: the meeting on now is marked, the pill turns amber only near its end, Next is one line', () => {
-  const now = Date.now();
+test('Today stays calm: the meeting on now is marked, the pill turns amber only near its end, Next is one line', t => {
+  // Next is a meeting of today only: in the last hour of a day the fixture's next one is tomorrow's.
+  const now = Date.parse('2026-11-18T10:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
   const s = buildSnapshot(now, { photo: false });
   const at = ms => ({ ...ctx(), now: ms });
   const html = today(s, at(now));

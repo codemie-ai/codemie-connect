@@ -24,7 +24,7 @@ use app_lib::plugins::market;
 use app_lib::plugins::registry::{Market, PluginPaths, Registry};
 use app_lib::plugins::services::Outside;
 use app_lib::plugins::tree::tree_hash;
-use app_lib::testing::{self, Core, FakeGh, FakeRunner, HttpClient, Picked, Recorded};
+use app_lib::testing::{self, Core, FakeGh, FakeRunner, HttpClient, Opened, Picked, Recorded};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -334,6 +334,7 @@ impl Connect {
             picker: picker.clone(),
             signin: gh.clone(),
             http,
+            codemie: Arc::new(Opened::default()).wire(&core.paths.private),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         manager.reload().await;
@@ -1654,6 +1655,7 @@ async fn meetings_make_notes_and_rules_sync_teams_vtt_and_notes_into_twin_v2_vau
             picker: picker.clone(),
             signin: Arc::new(FakeGh::default()),
             http,
+            codemie: Arc::new(Opened::default()).wire(&core.paths.private),
         },
         Limits::default(),
     );

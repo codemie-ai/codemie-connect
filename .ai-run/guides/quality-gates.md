@@ -7,7 +7,7 @@ Run order is fastest-to-slowest.
 | Command | Covers | Source |
 |---|---|---|
 | `make check` | fmt-check (cargo fmt --check), lint (cargo clippy -D warnings), test (npm test, cargo test); stages the runtime first when it is missing | Makefile::check |
-| `CI workflow "CI" (every pull request, pushes to main)` | job `Lint & Tests (macOS)`: cargo fmt --check, cargo clippy -D warnings, npm test, cargo test, scripts/stage-speech.sh, tauri build --bundles app dmg --no-sign --config tauri.speech.macos.json, scripts/check-speech-bundle.sh, DMG checksums and artifact upload; job `Security`: shared secrets detection | .github/workflows/ci.yaml::jobs.test |
+| `CI workflow "CI" (every pull request, pushes to main)` | job `Lint & Tests (macOS)`: cargo fmt --check, cargo clippy -D warnings, npm test, cargo test, scripts/stage-speech.sh, tauri build --bundles app dmg --no-sign --config tauri.speech.macos.json, scripts/check-speech-bundle.sh, the plugin isolation smoke in the built app, DMG checksums and artifact upload; job `Security`: shared secrets detection | .github/workflows/ci.yaml::jobs.test |
 | `CI workflow "PR Checks" (pull requests into main)` | PR title lint (shared commit-lint workflow) | .github/workflows/pr-title-lint.yml::pr-title |
 | `CI workflow "CodeQL" (pull requests into main, pushes to main, weekly)` | CodeQL over the GitHub Actions workflows | .github/workflows/codeql.yml::jobs.codeql |
 

@@ -199,7 +199,7 @@ mod tests {
         use crate::plugins::market;
         use crate::plugins::services::{http, Outside};
         use crate::plugins::testkit;
-        use crate::testing::{FakeGh, Picked};
+        use crate::testing::{FakeGh, Opened, Picked};
         use crate::workspace::test_core;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -208,6 +208,7 @@ mod tests {
             picker: Arc::new(Picked::default()),
             signin: Arc::new(FakeGh::default()),
             http: http::Client::new(),
+            codemie: Arc::new(Opened::default()).wire(&core.paths.private),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         let paths =

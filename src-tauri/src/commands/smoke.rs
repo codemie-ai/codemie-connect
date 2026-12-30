@@ -168,14 +168,20 @@ pub fn smoke_emit(line: String) {
 }
 
 /// The isolation gate's fields and the value each must have (DESIGN 7.3).
-const ISOLATION_GATE: [(&str, bool); 7] = [
+const ISOLATION_GATE: [(&str, bool); 11] = [
     ("tauriGlobal", false),
     ("internals", false),
     ("ipcFetchRejected", true),
     ("invokeRejected", true),
     ("parentBlocked", true),
     ("moduleImportWorks", true),
+    ("mediaRefused", true),
     ("localStorageThrows", true),
+    // The network (`smoke_network`): the frames tried it, nothing of theirs arrived, and the
+    // window's own tries did.
+    ("networkTried", true),
+    ("networkClosed", true),
+    ("networkHeard", true),
 ];
 
 /// The frame's report with Rust's own view added: this run's identity, whether the probe echoed
@@ -249,7 +255,11 @@ mod tests {
             "invokeRejected": true,
             "parentBlocked": true,
             "moduleImportWorks": true,
+            "mediaRefused": true,
             "localStorageThrows": true,
+            "networkTried": true,
+            "networkClosed": true,
+            "networkHeard": true,
             "observed": { "origin": "null" }
         })
     }
@@ -281,8 +291,12 @@ mod tests {
             ("ipcFetchRejected", json!(false)),
             ("parentBlocked", json!(false)),
             ("moduleImportWorks", json!(false)),
+            ("mediaRefused", json!(false)),
             ("localStorageThrows", json!(false)),
             ("localStorageThrows", Value::Null),
+            ("networkTried", json!(false)),
+            ("networkClosed", json!(false)),
+            ("networkHeard", json!(false)),
         ] {
             let mut report = isolated();
             report[field] = wrong;
@@ -297,7 +311,7 @@ mod tests {
             Some(&run()),
         );
         assert_eq!(none["pass"], json!(false));
-        assert_eq!(none["failed"].as_array().unwrap().len(), 8);
+        assert_eq!(none["failed"].as_array().unwrap().len(), 12);
     }
 
     #[test]

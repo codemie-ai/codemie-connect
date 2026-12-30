@@ -38,12 +38,12 @@ pub(super) fn tree_size(path: &Path) -> u64 {
 thread_local! {
     /// Test failpoint: `Some((n, errno))` lets `n` more flushes on this thread succeed and fails
     /// the one after with that OS error, so a test can fail each flush point in turn.
-    pub(super) static FLUSH_FAILURE: std::cell::Cell<Option<(u32, i32)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FLUSH_FAILURE: std::cell::Cell<Option<(u32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Flushes an open file or folder to disk and reports a failure. Where the full flush isn't
 /// supported (some non-APFS volumes), falls back to a plain `fsync`, as SQLite does.
-pub(super) fn flush_file(file: &fs::File) -> io::Result<()> {
+pub(crate) fn flush_file(file: &fs::File) -> io::Result<()> {
     #[cfg(test)]
     if let Some((left, errno)) = FLUSH_FAILURE.with(|f| f.get()) {
         FLUSH_FAILURE.with(|f| f.set(left.checked_sub(1).map(|left| (left, errno))));

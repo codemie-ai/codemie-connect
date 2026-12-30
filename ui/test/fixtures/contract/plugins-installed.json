@@ -16,6 +16,7 @@
     "market": "acme",
     "name": "Stand-up digest",
     "namespace": "acme",
+    "own": false,
     "problem": null,
     "settings": [],
     "signin": [],

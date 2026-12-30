@@ -111,7 +111,9 @@ export async function runMarketSmoke({
             if (!box.checked) box.click();
           }
           if (submitBtn.disabled) throw new Error('Install button stayed disabled after ticking all lines');
-          await wait(400);
+          // As somebody who has read it. The dialog waits until it was drawn, and a window nobody
+          // sees draws nothing.
+          document.querySelector('.ws-modal[open]').armedAt = -Infinity;
           submitBtn.click();
           const closed = await until(() => !document.querySelector('.ws-modal[open]'), 10000, wait, 100);
           if (!closed) {

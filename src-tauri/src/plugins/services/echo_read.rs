@@ -1,6 +1,7 @@
 //! `ctx.echo.read(kind, opts)` and `ctx.echo.dictionary.add(term)` (PLUGIN-ENGINE.md §4.5): the
 //! user's data, for the kinds the sheet named (`uses.echo.read`; `source` and `sources` are the
-//! same grant). Connect fills them from what the active workspace shows:
+//! same grant, and `calls` reads a `call:` source too, no other). Connect fills them from what the
+//! active workspace shows:
 //! - `people`: who wrote the messages and who was in the meetings;
 //! - `sources` (`{kind, since, thread, limit}`, newest first): mail (`mail`), Teams chats
 //!   (`channel`) and meetings (`meeting`), ids `mail:<id>`, `chat:<id>`, `event:<id>`;
@@ -46,8 +47,13 @@ fn echo_dir(s: &Services, id: &str) -> std::path::PathBuf {
 pub fn read(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError> {
     let kind = text(args, 0, "what to read")?;
     let asked = |k: &str| p.words("echo", "read").iter().any(|x| x == k);
+    let is_call = kind == "source"
+        && at(args, 1)
+            .as_str()
+            .is_some_and(|id| id.starts_with("call:"));
     let granted = asked(kind)
-        || (matches!(kind, "source" | "sources") && (asked("source") || asked("sources")));
+        || (matches!(kind, "source" | "sources") && (asked("source") || asked("sources")))
+        || (is_call && asked("calls"));
     if !granted {
         return Err(permission(format!(
             "{} didn't ask to read your {kind} when it was installed (uses.echo.read)",
@@ -701,6 +707,44 @@ mod meetings_tests {
             read(json!(["source", "call:nope"])).unwrap_err().code,
             ErrorCode::NotFound
         );
+    }
+
+    /// The sheet's line for `calls` says “your calls' minutes and transcripts”: a meeting's text,
+    /// and none of the mail, chats and events that `source` is for.
+    #[test]
+    fn calls_alone_reads_a_meetings_text_and_no_other_source() {
+        let (_d, env) = world();
+        env.plugin("notes", json!({"echo": {"read": ["calls"]}}), json!([]));
+        let read = |id: &str, args: Value| env.call(id, "echo.read", args);
+        let atlas = "call:2026-11-18_093000-atlas-sync";
+        let opts = json!({"transcript": false, "chat": false});
+        let src = read("notes", json!(["source", atlas, opts])).unwrap();
+        assert_eq!(src["title"], "Atlas sync");
+        assert!(src["text"].as_str().unwrap().starts_with("# Atlas sync"));
+        for id in ["mail:m1", "chat:c1", "event:ev1"] {
+            let args = json!(["source", id]);
+            assert!(read("obsidian", args.clone()).is_ok(), "{id} is there");
+            let e = read("notes", args).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Permission, "{id}");
+        }
+        for args in [
+            json!(["source"]),
+            json!(["source", "m1"]),
+            json!(["source", [atlas]]),
+            json!(["sources"]),
+            json!(["sources", atlas]),
+            json!(["people", atlas]),
+        ] {
+            let e = read("notes", args.clone()).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Permission, "{args}");
+        }
+        // What follows `call:` names a meeting, never another source.
+        let e = read("notes", json!(["source", "call:mail:m1"])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        // And without `calls` or `source`, no meeting either.
+        env.plugin("me", json!({"echo": {"read": ["me"]}}), json!([]));
+        let e = read("me", json!(["source", atlas])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Permission);
     }
 
     #[test]

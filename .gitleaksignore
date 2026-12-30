@@ -1,0 +1,4 @@
+# Invented test values that the generic rule took for keys: a share code, and the name of an attached
+# file that doesn't exist. Later commits spell them so that the rule doesn't match.
+cbfd7e51399fbb31d08b0ba002aced4adba28e4c:src-tauri/src/plugins/services/codemie/chat/tests.rs:generic-api-key:284
+b2e2b7058ad390507a2151d765944b9460e2d517:src-tauri/src/plugins/services/codemie/chat/tests/yes.rs:generic-api-key:378

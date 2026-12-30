@@ -7,4 +7,6 @@ pub mod location;
 pub mod migrate;
 pub mod old_copy;
 
-pub(crate) use folders::rename_folder;
+#[cfg(all(test, unix))]
+pub(crate) use folders::FLUSH_FAILURE;
+pub(crate) use folders::{flush_file, rename_folder};

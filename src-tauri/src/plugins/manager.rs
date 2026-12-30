@@ -10,7 +10,7 @@ use super::registry::{Installed, PluginPaths, Registry};
 use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
-use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
+use super::services::{codemie, http, lock, FolderPicker, Granted, Outside, Services};
 use crate::workspace::plugin_data::{AskError, ReplySourceInfo};
 use crate::workspace::reply_context::validate::{validate_playbooks, PlaybookItem};
 use crate::workspace::Core;
@@ -253,6 +253,7 @@ impl PluginManager {
             picker: Arc::new(NativePicker(app.clone())),
             signin: Arc::new(GhCli),
             http: http::Client::new(),
+            codemie: codemie::Wire::default(),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         let running = manager.clone();
@@ -435,12 +436,7 @@ impl PluginManager {
                 .map(|f| handles.handle_of(id, f))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if !lock(&self.loaded).contains_key(id) {
-            // A frame made on install, update, turning on or at start can call before the reload
-            // that loads its host half is done (it detects Claude first): it waits for it.
-            let mut reloads = self.reloads.subscribe();
-            let _ = tokio::time::timeout(LOAD_WAIT, reloads.wait_for(|n| *n == 0)).await;
-        }
+        self.loading(id).await;
         if !lock(&self.loaded).contains_key(id) {
             return Err(HostError::new(
                 ErrorCode::NotFound,
@@ -452,6 +448,30 @@ impl PluginManager {
         } else {
             self.host.call_with_files(id, command, args, handed).await
         }
+    }
+
+    /// A frame made on install, update, turning on or at start can call before the reload that
+    /// loads its plugin is done (it detects Claude first): it waits for it.
+    async fn loading(&self, id: &str) {
+        if !lock(&self.loaded).contains_key(id) {
+            let mut reloads = self.reloads.subscribe();
+            let _ = tokio::time::timeout(LOAD_WAIT, reloads.wait_for(|n| *n == 0)).await;
+        }
+    }
+
+    /// A page's `ctx.codemie.call`. One that needs the page on screen never waits for its plugin to
+    /// load: by then the page may be off it, or its window gone.
+    pub async fn codemie(
+        &self,
+        id: &str,
+        op: &str,
+        args: Value,
+        on_screen: bool,
+    ) -> Result<codemie::Reply, codemie::Fail> {
+        if !codemie::needs_page(op) {
+            self.loading(id).await;
+        }
+        codemie::request(&self.services, id, op, args, on_screen).await
     }
 
     /// Asks one reply-context source of `plugin` by `deadline` (`PluginCaller::ask_reply_source`).
@@ -1025,6 +1045,29 @@ impl FolderPicker for NativePicker {
         Box::pin(async { None })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn save_as(&self, title: String, name: String) -> BoxFuture<'static, Option<PathBuf>> {
+        use tauri::Manager;
+        let app = self.0.clone();
+        Box::pin(async move {
+            let window = app.get_webview_window("main")?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let saving = rfd::AsyncFileDialog::new()
+                    .set_parent(&window)
+                    .set_title(&title)
+                    .set_file_name(&name)
+                    .set_can_create_directories(true)
+                    .save_file();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tx.send(saving.await);
+                });
+            })
+            .ok()?;
+            rx.await.ok().flatten().map(|f| f.path().to_path_buf())
+        })
+    }
+
     /// Connect's own box in the main window (`plugins:ask-address`), answered by
     /// `plugins_request address_answer`.
     fn ask_address(&self, name: String) -> BoxFuture<'static, Option<String>> {
@@ -1095,11 +1138,11 @@ impl FolderPicker for NativePicker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ai::fake::FakeRunner;
     use crate::plugins::registry::Source;
-    use crate::plugins::services::testing::{FakeGh, Picked};
+    use crate::plugins::services::testing::{FakeGh, Opened, Picked};
     use crate::workspace::test_core;
 
     pub struct Setup {
@@ -1119,6 +1162,7 @@ mod tests {
                 picker: Arc::new(Picked::default()),
                 signin: Arc::new(FakeGh::default()),
                 http: http::Client::new(),
+                codemie: Arc::new(Opened::default()).wire(&core.paths.private),
             };
             let manager = PluginManager::new(core.clone(), outside, Limits::default());
             Setup {
@@ -1405,6 +1449,49 @@ mod tests {
         assert_eq!(at_once.unwrap_err().code, ErrorCode::NotFound);
     }
 
+    #[tokio::test]
+    async fn a_codemie_call_made_before_a_reload_loads_its_plugin_waits_for_it() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let uses = |part: &str| json!({"uses": {"codemie": {part: true}}});
+        s.install("harbor", "1.0.0", uses("chat"), PING, true);
+        s.install("plain", "1.0.0", json!({}), PING, true);
+        s.install("idle", "1.0.0", uses("chat"), PING, false);
+        let get = |id: &'static str| s.manager.codemie(id, "account.get", Value::Null, false);
+        let reload = s.manager.ask_reload();
+        let (harbor, plain, idle, ()) =
+            tokio::join!(get("harbor"), get("plain"), get("idle"), reload);
+        let codemie::Reply::Value(account) = harbor.unwrap() else {
+            panic!("asked instead of answering");
+        };
+        assert_eq!(account["state"], "out");
+        // The grant is checked once it is loaded.
+        assert_eq!(plain.unwrap_err().code, "permission");
+        assert_eq!(idle.unwrap_err().code, "not_found");
+        // With no reload under way, a plugin that isn't loaded is refused at once.
+        let at_once = tokio::time::timeout(Duration::from_secs(5), get("idle"))
+            .await
+            .expect("refused without waiting");
+        assert_eq!(at_once.unwrap_err().code, "not_found");
+    }
+
+    /// What the window saw on screen, and the window itself, may be gone when a reload ends.
+    #[tokio::test]
+    async fn a_codemie_call_that_changes_something_never_waits_for_its_plugin() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let uses = json!({"uses": {"codemie": {"chat": true}}});
+        s.install("harbor", "1.0.0", uses, PING, true);
+        let sign_in = || {
+            s.manager
+                .codemie("harbor", "account.signIn", Value::Null, true)
+        };
+        let reload = s.manager.ask_reload();
+        let (refused, ()) = tokio::join!(sign_in(), reload);
+        assert_eq!(refused.unwrap_err().code, "not_found");
+        // Loaded by now, it asks; and nothing was left open before.
+        let asked = sign_in().await.unwrap();
+        assert!(matches!(asked, codemie::Reply::Confirm { .. }));
+    }
+
     /// A synthetic plugin that uses most of `ctx` (store, settings, inbox, a widget, Claude,
     /// delivery, Markdown, Connect's data, the network and folders), loaded by the manager from
     /// an installed package into the real host, with the real services over a real `Core`.
@@ -1612,6 +1699,7 @@ mod tests {
             picker: Arc::new(Picked::default()),
             signin: Arc::new(FakeGh::default()),
             http: http::Client::new(),
+            codemie: Arc::new(Opened::default()).wire(&core.paths.private),
         };
         let manager = PluginManager::new(core.clone(), outside, Limits::default());
         let s = Setup {
