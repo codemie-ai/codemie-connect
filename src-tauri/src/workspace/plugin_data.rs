@@ -411,13 +411,14 @@ impl Core {
         }))
     }
 
-    /// After a sync round: tells plugins which sources it changed, once (`sources_changed`).
-    /// `started` is when the round began; a record it wrote is newer.
+    /// After a sync round: tells plugins which sources it changed, once (`sources_changed`); an
+    /// event that is leave is told as removed. `started` is when the round began; a record it
+    /// wrote is newer.
     pub(crate) fn after_sync_round(&self, started: i64) {
         if !self.heard("sources_changed") {
             return;
         }
-        let changed: Vec<String> = {
+        let (removed, changed): (Vec<Record>, Vec<Record>) = {
             let Ok(r) = self.repo() else { return };
             let Ok(scope) = r.snapshot_scope() else {
                 return;
@@ -429,13 +430,13 @@ impl Core {
             };
             rows.into_iter()
                 .filter(|rec| rec.connection_id.is_some())
-                .map(|rec| plugin_source_id(&rec))
-                .collect()
+                .partition(|rec| rec.kind == "event" && is_leave(rec))
         };
-        if !changed.is_empty() {
+        if !changed.is_empty() || !removed.is_empty() {
+            let ids = |rows: Vec<Record>| rows.iter().map(plugin_source_id).collect::<Vec<_>>();
             self.tell(
                 "sources_changed",
-                json!({"changed": changed, "removed": []}),
+                json!({"changed": ids(changed), "removed": ids(removed)}),
             );
         }
     }
@@ -600,6 +601,34 @@ pub(crate) mod tests {
         core.after_sync_round(now() + 10);
         assert_eq!(heard.of("sources_changed").len(), 1);
         assert!(heard.of("threads_changed").is_empty());
+    }
+
+    #[test]
+    fn leave_events_are_told_as_removed_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let heard = Arc::new(Heard::default());
+        core.set_event_sink(heard.clone());
+        let started = now();
+        let put = |id: &str, show_as: &str, at: i64| {
+            let data = json!({"title": id, "start": rfc3339(at), "end": rfc3339(at + 1800), "showAs": show_as});
+            core.repo()
+                .unwrap()
+                .put_record(&source(id, "event", "calendar:cal-1", at, data))
+                .unwrap();
+        };
+        put("away", "oof", started);
+        core.after_sync_round(started);
+        put("sync", "busy", started + 1);
+        core.after_sync_round(started);
+        assert_eq!(
+            heard.of("sources_changed"),
+            [
+                json!({"changed": [], "removed": ["event:away"]}),
+                json!({"changed": ["event:sync"], "removed": ["event:away"]}),
+            ]
+        );
     }
 
     #[test]
