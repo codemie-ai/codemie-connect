@@ -68,6 +68,22 @@ test('dropping a review card on To do saves status todo and logs "Accepted from 
   assert.equal(calls.mutate.length, 3);
 });
 
+test('the New task meeting picker offers leave only while its record holds something to keep', async () => {
+  const { ctl, calls, snapshot } = harness();
+  const data = { start: '2026-11-18T09:00:00Z', end: '2026-11-18T10:00:00Z' };
+  const add = (id, record, showAs) => {
+    if (showAs) snapshot.records.push({ id, kind: 'event', data: { ...data, title: id, showAs } });
+    snapshot.records.push({ id, kind: 'meeting', data: { ...data, title: id, ...record } });
+  };
+  add('leave-settings', { state: 'none', docs: [] }, 'oof');
+  add('leave-notes', { docs: [{ id: 'd' }] }, 'oof');
+  add('busy-settings', { state: 'none' }, 'busy');
+  add('no-event', { state: 'none' });
+  await ctl.handle('task-new', control());
+  const offered = id => calls.modals[0].body.includes(`value="${id}"`);
+  assert.deepEqual(['leave-settings', 'leave-notes', 'busy-settings', 'no-event'].map(offered), [false, true, true, true]);
+});
+
 test('Move to menu saves the chosen status', async () => {
   const { ctl, calls, record } = harness();
   let closed = false;

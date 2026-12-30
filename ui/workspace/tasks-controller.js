@@ -11,6 +11,7 @@
 import {
   COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
 } from './tasks-model.js';
+import { isListed } from './meetings-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
 import { trackPress } from './press.js';
@@ -340,7 +341,8 @@ export function createTasksController({
     const m = me();
     const mine = m.address || 'You';
     const others = peopleFor(s, null, m).others.filter(p => !p.me);
-    const meetings = s.records.filter(r => r.kind === 'meeting').sort((a, b) => String(b.data.start).localeCompare(String(a.data.start))).slice(0, 30);
+    const events = new Map(s.records.filter(r => r.kind === 'event').map(r => [r.id, r]));
+    const meetings = s.records.filter(r => r.kind === 'meeting' && (!events.has(r.id) || isListed(events.get(r.id).data, r))).sort((a, b) => String(b.data.start).localeCompare(String(a.data.start))).slice(0, 30);
     const body = `<div class="ws-task-form">
       ${field('Task', textArea('', { name: 'text', rows: 2, required: true, maxlength: 2000, placeholder: 'What needs doing?' }))}
       <div class="ws-form-row">
