@@ -616,6 +616,35 @@ test('a_frame_that_takes_the_keyboard_from_a_dialog_gives_it_back_and_is_stopped
   w.host.cover(null);
 });
 
+test('once_connect_cant_hold_its_frames_every_open_page_goes_and_its_channel_with_it', async () => {
+  const w = await helloLoaded();
+  // A second one, whose page is still on its way.
+  w.host.sync([HELLO_INSTALLED, { ...HELLO_INSTALLED, id: 'other', name: 'Other' }]);
+  const [hello, other] = w.frames;
+  const port = w.shim.state.port;
+  const before = w.calls.length;
+  w.host.shut('Connect closed them all.');
+  assert.deepEqual([hello.removed, other.removed], [true, true]);
+  for (const id of ['hello', 'other']) {
+    const { loaded, ready, stopped, error } = w.host.status(id);
+    assert.deepEqual([loaded, ready, stopped, error], [false, false, true, 'Connect closed them all.']);
+  }
+  assert.deepEqual(w.host.activities(), []);
+  // What a page still says goes nowhere, and one that loads after all gets no channel.
+  port.postMessage({ v: V, id: 91, kind: 'call', method: 'command', command: 'greet', args: {} });
+  const connected = w.shim;
+  other.load();
+  await settle(60);
+  assert.equal(w.calls.length, before, 'no native call');
+  assert.notEqual(w.shim, connected);
+  assert.equal(w.shim.ctx, null, 'the late page was told nothing');
+  // They stay away while they are the same plugins, also when it is said again.
+  w.host.shut('Again.');
+  w.host.sync([HELLO_INSTALLED]);
+  assert.equal(w.frames.length, 2);
+  assert.equal(w.host.status('hello').error, 'Connect closed them all.');
+});
+
 test('a_dialog_whose_field_was_redrawn_gets_the_keyboard_back_all_the_same', async () => {
   const w = await helloLoaded();
   const dialog = dialogOver(w);

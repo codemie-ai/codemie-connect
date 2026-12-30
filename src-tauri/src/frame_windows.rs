@@ -6,7 +6,8 @@
 //!    such as looking up a name ahead of a click. Connect's own pages come from Tauri and need no
 //!    network, so the browser is started without one ([`NO_NETWORK`]).
 //! 3. **A guard.** wry asks `navigation::allowed` about the window's own page only. [`guard`] asks
-//!    `navigation::frame_allowed` about a frame's, and stops one that nobody can say that of.
+//!    `navigation::frame_allowed` about a frame's, and stops one that nobody can say that of. When it
+//!    can't, the window takes away the plugin pages that are open too.
 //! 4. **Its share of the processor.** A plugin runs in its page's frame also while that isn't on
 //!    screen, and Chromium gives the process of such a frame what others leave: on a busy computer,
 //!    as when Connect has just started, its page took seconds or never came. [`KEEP_PACE`].
@@ -50,7 +51,17 @@ pub fn browser_args(config: &Config) -> Option<String> {
     // open too, to show that it notices.
     let served = tauri::is_dev() && config.build.dev_url.is_some();
     let open = served || crate::commands::smoke::network_left_open();
-    cfg!(windows).then(|| arguments(open))
+    let mut args = arguments(open);
+    if crate::commands::smoke::network_half_closed() {
+        args = half_closed(&args);
+    }
+    cfg!(windows).then_some(args)
+}
+
+/// The arguments with somebody else's rule in the place of Connect's, for a control of the isolation
+/// smoke: only the name Connect asks for isn't found.
+fn half_closed(args: &str) -> String {
+    args.replace("MAP * ", "MAP tauri.localhost ")
 }
 
 fn arguments(network: bool) -> String {
@@ -146,9 +157,9 @@ pub use webview::{guard, prove};
 #[cfg(windows)]
 mod webview {
     use super::{guarded, has_no_network, without_network, Going, ASKED};
-    use crate::frame_network::{log, settle, settle_closed, NOT_CLOSED};
+    use crate::frame_network::{log, settle, settle_closed, shut_open, NOT_CLOSED};
     use serde_json::{json, Value};
-    use tauri::{Runtime, Webview};
+    use tauri::{Emitter, Manager, Runtime, Webview};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2NavigationStartingEventArgs,
     };
@@ -198,10 +209,20 @@ mod webview {
 
     /// Puts the guard on the frames of a webview that was just made.
     pub fn guard<R: Runtime>(webview: &Webview<R>) {
+        let app = webview.app_handle().clone();
         with_core(webview, |core, label| {
             let asked = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Err(why) = guarded(args.as_ref()) {
-                    shut(&label, &why);
+                    log(&format!("plugin pages are closed in \"{label}\": {why}"));
+                    shut_open(&label, |event, why| {
+                        // Not from in here, where WebView2 waits for the answer.
+                        let (app, label) = (app.clone(), label.clone());
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = app.emit_to(&label, event, why) {
+                                log(&format!("\"{label}\" didn't hear that: {e}"));
+                            }
+                        });
+                    });
                 }
                 Ok(())
             }));
@@ -456,6 +477,12 @@ mod tests {
              --webrtc-ip-handling-policy=\"disable_non_proxied_udp\""
         );
         assert_eq!(arguments(true), format!("{WRYS_OWN} {KEEP_PACE}"));
+        // The smoke's control differs from it in the one rule.
+        assert_eq!(
+            half_closed(&arguments(false)),
+            arguments(false).replace("\"MAP * ~", "\"MAP tauri.localhost ~")
+        );
+        assert_ne!(half_closed(&arguments(false)), arguments(false));
         let mut config = Config::default();
         config.app.windows.push(Default::default());
         configure(&mut config);

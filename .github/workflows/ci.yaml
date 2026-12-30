@@ -166,8 +166,8 @@ jobs:
 
       # As on macOS: the built app opens a plugin's frame, which tries everything a plugin must not be
       # able to do, and a listener on this runner hears whether any of it reaches the network. Then the
-      # control: somebody else's rule blocks only the address Connect asks the browser for. The listener
-      # must hear the window, and no plugin page may open.
+      # control: the browser has only a rule for the address Connect asks it for. The listener must hear
+      # the window, and no plugin page may open.
       - name: Check plugin frames are isolated (isolation smoke)
         timeout-minutes: 5
         shell: pwsh
@@ -185,10 +185,10 @@ jobs:
             $Smoke
           }
           if (-not (Invoke-Smoke).pass) { throw 'a plugin frame is not isolated' }
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--host-resolver-rules="MAP tauri.localhost ~NOTFOUND"'
+          $env:CODEMIE_PLUGIN_SMOKE_NETWORK = 'partial'
           $Partial = Invoke-Smoke
-          if ($Partial['error'] -notmatch 'the page stayed shut') { throw 'a plugin page opened in a browser with a network' }
           if ('main.link' -notin $Partial.observed.listener.main.heard) { throw 'the control reached no network, so it shows nothing' }
+          if ($Partial['error'] -notmatch 'the page stayed shut') { throw 'a plugin page opened in a browser with a network' }
 
       - name: Upload Windows CI artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

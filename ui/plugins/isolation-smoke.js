@@ -33,7 +33,8 @@ const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * (`<place>.<way>`), and `names`, how many names WebKit looked up ahead (null where it doesn't
  * count them). The window's part is the control: a listener that hears nothing proves nothing. In
  * WebView2 (`main.closed`) the window has no network either, so nothing of its own may arrive, and the
- * control is a run of its own, with the network left open (CODEMIE_PLUGIN_SMOKE_NETWORK=open).
+ * control is a run of its own, with the network left open (CODEMIE_PLUGIN_SMOKE_NETWORK=open), or a
+ * part of it (=partial), where the page has to stay shut.
  */
 export function networkVerdict({ before, frames, main, tried }) {
   const arrives = way => main.heard.includes(`main.${way}`);

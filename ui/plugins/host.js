@@ -296,20 +296,25 @@ export function createPluginHost({
       had = dialog.contains(doc.activeElement);
       if (had) break;
     }
-    if (taken && ++rec.grabs > MAX_GRABS) stop(rec);
+    if (taken && ++rec.grabs > MAX_GRABS) stop(rec, 'Connect stopped it, because it kept taking the keyboard from a dialog. Turn the plugin off and on to start it again.');
   }
 
-  /** Takes a frame away for what it did, until its plugin is turned off and on or updated. */
-  function stop(rec) {
+  /** Takes a frame away, until its plugin is turned off and on or updated; `error` says why. */
+  function stop(rec, error) {
     rec.generation++;
     closePort(rec);
     codemie.end(rec);
     rec.el.remove();
     Object.assign(rec, {
-      el: null, contrib: EMPTY, ready: false, slots: null, sheet: false, sheetAsked: false, stopped: true,
-      error: 'Connect stopped it, because it kept taking the keyboard from a dialog. Turn the plugin off and on to start it again.',
+      el: null, contrib: EMPTY, ready: false, slots: null, sheet: false, sheetAsked: false, stopped: true, error,
     });
     onChange();
+  }
+
+  /** Takes every frame away, because Connect can't hold them any more (`plugins:shut`,
+   *  src-tauri/src/frame_windows.rs). One that is made later gets no page from Rust, which says why too. */
+  function shut(why) {
+    for (const rec of [...frames.values()]) if (rec.el) stop(rec, why);
   }
 
   // ------------------------------------------------------------ messages from a frame
@@ -640,7 +645,7 @@ export function createPluginHost({
   }
 
   const api = {
-    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot, settingSaved, cover,
+    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot, settingSaved, cover, shut,
     /** The pages plugins add, for the sidebar: [{plugin, pluginName, id, label}]. */
     activities: () => list('activities'),
     /** Their Settings sections: [{plugin, pluginName, id, label, badge, settings?, at?}]. */

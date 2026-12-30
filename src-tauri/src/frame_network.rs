@@ -34,6 +34,9 @@ pub const SCRIPT: &str = include_str!("frame_network.js");
 /// quoted string of [`shut_page`]'s script.
 pub type Why = &'static str;
 pub const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
+/// Why the pages that were open are gone too, once the guard couldn't hold a frame (`frame_windows`).
+#[cfg(any(windows, test))]
+pub const UNGUARDED: Why = "Connect couldn’t keep a plugin’s page where it belongs, so it closed all plugin pages. Restart Connect to open them again. Connect’s log says why.";
 /// The first system whose WebKit has the settings `mac::ahead` needs.
 #[cfg(any(target_os = "macos", test))]
 const TOO_OLD: Why = "Plugin pages need macOS 13.3 or newer.";
@@ -109,6 +112,14 @@ pub fn settle_closed(label: &str) {
     let mut closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
     closed.entry(label.to_string()).or_insert(Ok(()));
     SETTLED.notify_all();
+}
+
+/// Shuts the plugin pages of a window for good, also those that are open: the window takes their
+/// frames away and closes their channels (`ui/plugins/host.js`), and they get no file any more.
+#[cfg(any(windows, test))]
+pub fn shut_open(label: &str, tell: impl FnOnce(&'static str, Why)) {
+    settle(label, Some(Err(UNGUARDED)));
+    tell("plugins:shut", UNGUARDED);
 }
 
 /// Closes the network to the frames of a webview that was just made (the guard's
@@ -311,6 +322,20 @@ mod tests {
     }
 
     #[test]
+    fn once_a_frame_cant_be_held_the_window_hears_it_and_no_page_opens_again() {
+        settle("open", Some(Ok(())));
+        let mut told = Vec::new();
+        shut_open("open", |event, why| {
+            // By then a frame that loads again gets nothing either.
+            assert_eq!(closed("open"), Err(UNGUARDED));
+            told.push((event, why));
+        });
+        assert_eq!(told, [("plugins:shut", UNGUARDED)]);
+        settle_closed("open");
+        assert_eq!(closed("open"), Err(UNGUARDED));
+    }
+
+    #[test]
     fn where_the_rules_cant_be_made_pages_stay_shut_and_nobody_waits() {
         settle("fails", Some(Err(TOO_OLD)));
         let asked = Instant::now();
@@ -332,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_shut_page_carries_the_reason_as_it_is() {
-        for why in [NOT_CLOSED, TOO_OLD] {
+        for why in [NOT_CLOSED, TOO_OLD, UNGUARDED] {
             assert!(!why.contains(['\'', '\\', '<', '\n']), "{why}");
             assert!(shut_page(why).contains(&format!("message: '{why}'")));
         }
