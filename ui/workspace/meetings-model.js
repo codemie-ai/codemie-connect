@@ -239,6 +239,13 @@ export function peopleOf(s, d) {
 /** A calendar event that is a meeting: a Teams meeting, or one with other people in it. */
 const meetingLike = d => !d.cancelled && !d.allDay && !isLeave(d) && (isOnline(d) || (Array.isArray(d.attendees) && d.attendees.some(a => a && a.type !== 'resource')));
 
+/** A meeting record with something to keep reachable, not only settings. */
+const hasContent = d => ['docs', 'recordings', 'transcriptIds'].some(k => d?.[k]?.length) || !!d?.imported || !!d?.folder;
+
+/** Whether an event is on the Meetings page: one with a record or meeting-like; leave only while
+ *  its record has content. */
+export const isListed = (data, rec) => (isLeave(data) ? hasContent(rec?.data) : !!rec || meetingLike(data));
+
 // ---------------------------------------------------------------- runs
 
 const RUN_KINDS = ['meeting_notes', 'transcript_download', 'transcript_check'];
@@ -405,7 +412,7 @@ export function meetingItems(s, now = Date.now()) {
   const out = [];
   for (const ev of events.values()) {
     const rec = records.get(ev.id) || null;
-    if (!rec && !meetingLike(ev.data || {})) continue;
+    if (!isListed(ev.data || {}, rec)) continue;
     out.push(item(ev, rec));
   }
   for (const rec of records.values()) if (!events.has(rec.id)) out.push(item(null, rec));

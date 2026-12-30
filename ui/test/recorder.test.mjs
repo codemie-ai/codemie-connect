@@ -74,6 +74,14 @@ test('idle shows a labelled Record button: Record now, Record next Teams call, t
   assert.doesNotMatch(menu, /Record next call</, 'the old wording is gone');
 });
 
+test('leave with a Teams link is no meeting to record: nothing soon, nothing upcoming', () => {
+  const leave = event('leave', 'Vacation', NOW + 2 * MIN);
+  leave.data.showAs = 'oof';
+  const v = recorderView(state({ records: [leave] }), NOW);
+  assert.equal(v.kind, 'idle');
+  assert.deepEqual(v.upcoming, []);
+});
+
 test('the labelled Record button shows whenever nothing records or waits: soon, a Teams call, transcribing', () => {
   const soon = recorderView(state({ records: [event('sync', 'Weekly sync', NOW + 2 * MIN)] }), NOW);
   const call = recorderView(state({ recorder: { state: 'idle', call: { stamp: 's', started: NOW / 1000, title: null, people: [] } } }), NOW);

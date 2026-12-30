@@ -7,11 +7,11 @@ import { icon, teamsGlyph } from './icons.js';
 import { button, segmented, emptyState, avatar, badge, toggle } from './ui.js';
 import {
   calendarDays, calendarWindow, calendarCoverage, calendarCatalog, calendarColor, calendarIds,
-  eventsOnDay, layoutColumns, visibleEvents, eventSpan,
+  eventsOnDay, layoutColumns, visibleEvents, eventSpan, isLeave,
 } from './calendar-model.js';
 import { connectionState, can } from './selectors.js';
 import { dayKey, localDayKey, formatDate, formatTime, durationLabel, hourLabel, zonedParts, dateFromKey } from './format.js';
-import { LEGEND } from './meetings-model.js';
+import { LEGEND, isListed } from './meetings-model.js';
 import { calendarMeetings, meetingCard, tBadge } from './view-meetings.js';
 
 export const HOUR_HEIGHT = 48;
@@ -329,6 +329,8 @@ export function eventDetails(s, ev) {
 export function eventActions(s, ev, nowMs = Date.now()) {
   const d = ev.data;
   const live = new Date(d.end).getTime() > nowMs;
-  const meeting = !d.cancelled && !d.allDay && (d.joinUrl || d.isOnlineMeeting === true);
+  // Leave the Meetings page doesn't list has nothing to show there.
+  const listed = !isLeave(d) || isListed(d, s.records.find(r => r.kind === 'meeting' && r.id === ev.id));
+  const meeting = !d.cancelled && !d.allDay && listed && (d.joinUrl || d.isOnlineMeeting === true);
   return `${d.joinUrl && live ? button('Join Teams meeting', { action: 'join', variant: 'primary', iconName: 'video', attrs: { 'data-id': ev.id } }) : ''}${d.url ? button('Open in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'event', 'data-id': ev.id } }) : ''}${live && new Date(d.start).getTime() > nowMs ? button('Remind me', { action: 'event-reminder', variant: 'ghost', iconName: 'bell', attrs: { 'data-id': ev.id } }) : ''}${meeting ? button('Show in Meetings', { action: 'meeting-open', attrs: { 'data-id': ev.id } }) : ''}`;
 }

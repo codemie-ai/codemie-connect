@@ -624,6 +624,26 @@ test('leave is not a meeting: a timed out-of-office block stays on the calendar 
   assert.ok(!meetingItems(s, now).some(i => i.id === 'vacation'), 'not on the Meetings page');
 });
 
+test('leave is on the Meetings page only while its record holds something to keep', () => {
+  const now = Date.parse('2026-11-16T07:00:00Z');
+  const data = { title: 'Vacation', start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z', showAs: 'oof', joinUrl: 'https://teams.microsoft.com/l/meetup-join/leave' };
+  const ev = { id: 'leave', kind: 'event', data };
+  const shown = record => {
+    const s = buildSnapshot(now, { photo: false });
+    s.records.push(ev, { id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, end: data.end, ...record } });
+    return { listed: meetingItems(s, now).some(i => i.id === 'leave'), opens: eventActions(s, ev, now).includes('data-action="meeting-open"') };
+  };
+  assert.deepEqual(shown({ state: 'none', template: 'x', docs: [], transcriptIds: [] }), { listed: false, opens: false }, 'settings only');
+  for (const kept of [{ docs: [{ id: 'd' }] }, { recordings: [{ state: 'ready' }] }, { transcriptIds: ['t'] }, { imported: 'call.vtt' }, { folder: '/Meetings/leave' }]) {
+    assert.deepEqual(shown(kept), { listed: true, opens: true }, JSON.stringify(kept));
+  }
+  const bare = buildSnapshot(now, { photo: false });
+  bare.records.push(ev);
+  assert.ok(!eventActions(bare, ev, now).includes('data-action="meeting-open"'), 'no record, no button');
+  bare.records.splice(bare.records.indexOf(ev), 1, { id: 'leave', kind: 'meeting', data: { title: data.title, start: data.start, end: data.end, state: 'none' } });
+  assert.ok(meetingItems(bare, now).some(i => i.id === 'leave'), 'a record whose event left the calendar stays listed');
+});
+
 test('calendar colours use hex, then Outlook names, then a stable palette', () => {
   assert.equal(calendarColor({ hexColor: '#123456' }), '#123456');
   assert.equal(calendarColor({ color: 'lightGreen', hexColor: '' }), '#3FB27F');
