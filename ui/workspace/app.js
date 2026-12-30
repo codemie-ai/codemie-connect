@@ -3734,6 +3734,9 @@ async function boot() {
   // The marketplace smoke keeps what the frames ask their host halves, and how it went.
   const smokeCalls = [];
   const smoke = marketSmoke ? await import('../plugins/market-smoke.js') : null;
+  // Heard before there is a host, so before the first frame: it is said once. A frame made after it
+  // gets no page from Rust.
+  await window.__TAURI__.event.listen('plugins:shut', event => pluginHost?.shut(String(event.payload || '')));
   pluginHost = createPluginHost({
     invoke: smoke ? smoke.recordCalls(invoke, smokeCalls) : invoke,
     frameUrl,
@@ -3870,7 +3873,6 @@ async function boot() {
   await listen('workspace:notification-open', event => openNotification(event.payload || {}).catch(fail));
   await listen('workspace:installer-settled', flushNotification);
   await listen('plugins:ask-address', event => askPluginAddress(event.payload || {}));
-  await listen('plugins:shut', event => pluginHost?.shut(String(event.payload || '')));
   // Files dropped on a plugin's page (its `ctx.onFileDrop`): Rust makes handles of that plugin's,
   // and the page gets those, never the paths.
   await listen('tauri://drag-drop', event => {

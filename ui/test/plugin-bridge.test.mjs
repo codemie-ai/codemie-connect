@@ -645,6 +645,14 @@ test('once_connect_cant_hold_its_frames_every_open_page_goes_and_its_channel_wit
   assert.equal(w.host.status('hello').error, 'Connect closed them all.');
 });
 
+test('the_window_hears_that_pages_are_shut_before_it_can_have_one', () => {
+  const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
+  const heard = app.indexOf("await window.__TAURI__.event.listen('plugins:shut'");
+  const made = [...app.matchAll(/\bpluginHost = (?!null)/g)].map(m => m.index);
+  assert.equal(made.length, 1, 'there is one host');
+  assert.ok(heard > 0 && heard < made[0], 'and nothing makes a frame without it');
+});
+
 test('a_dialog_whose_field_was_redrawn_gets_the_keyboard_back_all_the_same', async () => {
   const w = await helloLoaded();
   const dialog = dialogOver(w);
