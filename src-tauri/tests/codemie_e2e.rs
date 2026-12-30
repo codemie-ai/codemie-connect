@@ -210,8 +210,11 @@ impl Harness {
     }
 
     fn file(&self, path: &str) -> Answer {
+        // The plugin's host as WebView2 has it (`plugins::protocol`).
+        let (id, rest) = path.split_once('/').unwrap_or((path, ""));
+        let host = if cfg!(windows) { ".localhost" } else { "" };
         let request = tauri::http::Request::builder()
-            .uri(format!("{SCHEME}://{path}"))
+            .uri(format!("{SCHEME}://{id}{host}/{rest}"))
             .body(Vec::new());
         let Ok(request) = request else {
             return Answer::json(400, &failure("validation", "This is no address."));

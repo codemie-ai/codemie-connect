@@ -6,6 +6,7 @@ import { lastFolder } from '../workspace/format.js';
 import { projectName } from '../workspace/analytics-model.js';
 import { callOfMeeting } from '../workspace/meetings-model.js';
 import * as platform from '../workspace/platform.js';
+import { quietBrowser } from '../plugins/frame/browser.js';
 
 const config = name => JSON.parse(readFileSync(new URL(`../../src-tauri/${name}`, import.meta.url), 'utf8'));
 
@@ -41,6 +42,38 @@ test('the browser keys are the ones Connect has no use for', () => {
   }
 });
 
+test('Connect’s window and a plugin’s frame keep the browser’s keys, menu and drops quiet', () => {
+  const page = options => {
+    const heard = [];
+    const on = where => ({ addEventListener: (name, fn, first) => heard.push({ where, name, fn, first: !!first }) });
+    const selection = { isCollapsed: true };
+    const win = { ...on('window'), document: on('document'), getSelection: () => selection };
+    quietBrowser(win, options);
+    const fire = (name, ev) => {
+      const event = { stopped: false, preventDefault() { this.stopped = true; }, ...ev };
+      for (const h of heard.filter(h => h.name === name)) h.fn(event);
+      return event;
+    };
+    return { heard, fire, selection };
+  };
+  const { fire, heard, selection } = page();
+  assert.equal(fire('keydown', { key: 'F5' }).stopped, true);
+  assert.equal(fire('keydown', { key: 'f', ctrlKey: true }).stopped, false);
+  assert.equal(heard.find(h => h.name === 'keydown').first, false);
+  // A plugin's own listener could end the event before it comes to the document.
+  assert.equal(page({ first: true }).heard.find(h => h.name === 'keydown').first, true);
+  const at = field => ({ target: { closest: () => field } });
+  assert.equal(fire('contextmenu', at(null)).stopped, true);
+  assert.equal(fire('contextmenu', at({})).stopped, false, 'a field keeps cut, copy and paste');
+  Object.assign(selection, { isCollapsed: false, containsNode: () => true });
+  assert.equal(fire('contextmenu', at(null)).stopped, false, 'selected text can be copied');
+  const files = { dataTransfer: { types: ['Files'], dropEffect: 'copy' } };
+  assert.equal(fire('drop', files).stopped, true);
+  assert.equal(files.dataTransfer.dropEffect, 'none');
+  assert.equal(fire('drop', { defaultPrevented: true, ...files }).stopped, false, 'the page took it');
+  assert.equal(fire('drop', { dataTransfer: { types: ['text/plain'] } }).stopped, false);
+});
+
 test('on Windows a shortcut is told by its key code, whatever letter the layout has there', () => {
   // Ctrl+R with a Ukrainian layout, Ctrl+Z with a Greek one.
   assert.equal(platform.keyLetter({ key: 'к', keyCode: 82 }, true), 'r');
@@ -58,4 +91,12 @@ test('the words and keys of each platform', () => {
       ? ['File Explorer', 'this PC', 'system tray', 'Windows', 'Ctrl+', 'Ctrl+Shift+', 'Ctrl+Shift+', 'Alt+click', 'Ctrl+`', '%USERPROFILE%\\.codemie\\agents']
       : ['Finder', 'this Mac', 'menu bar', 'macOS', '⌘', '⌘⇧', '⇧⌘', '⌥-click', '⌃`', '~/.codemie/agents'],
   );
+});
+
+test('only on Windows do a plugin’s pages get scroll bars of Connect’s own', () => {
+  const css = readFileSync(new URL('../plugins/frame/echo-compat.css', import.meta.url), 'utf8');
+  const selectors = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]*::-webkit-scrollbar[^{}]*(?=\{)/g).flatMap(s => s.split(','));
+  assert.equal(selectors.length, 6);
+  // On macOS a style of its own would take the floating ones away.
+  for (const selector of selectors) assert.match(selector.trim(), /^html\.windows(::| ::)-webkit-scrollbar/);
 });

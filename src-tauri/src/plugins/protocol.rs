@@ -1,13 +1,13 @@
 //! The `connect-plugin` scheme (DESIGN 7.3): plugin UIs and Connect's frame shim, served to the
 //! sandboxed frames inside the main window.
 //!
-//! URLs: `connect-plugin://<id>/<path>`. Each plugin is its own origin, so its CSP (`frame_csp`)
-//! admits that plugin's files and the shim served under it, not another plugin's.
+//! URLs: `connect-plugin://<id>/<path>`, and in WebView2, which knows no such scheme,
+//! `http://connect-plugin.<id>.localhost/<path>`. Each plugin is its own origin, so its CSP
+//! (`frame_csp`) admits that plugin's files and the shim served under it, not another plugin's.
 //!
-//! macOS only (ruling R30). On Windows wry injects its init scripts, the invoke key among them,
-//! into subframes, and WebView2 guards only top-level navigation and messages, so a plugin frame
-//! would hold the key; on Linux (WebKitGTK) isolation is not verified. Every request is refused
-//! off macOS (`PLUGIN_FRAMES_SUPPORTED`).
+//! On macOS and Windows (ruling R30); `frame_windows` has what a frame needs besides in WebView2. On
+//! Linux (WebKitGTK) isolation is not verified, and every request is refused
+//! (`PLUGIN_FRAMES_SUPPORTED`).
 //! - `__host/<file>` is the bundled shim, `ui/plugins/frame/<file>`. It is Connect's own code and
 //!   the same for every plugin, so any well-formed id serves it.
 //! - `__host/plugin/<id>/folder/<root>/<rel>` is an image in a folder the user gave plugin `<id>`
@@ -18,7 +18,7 @@
 //!   while the plugin is enabled (`registry::active_version`).
 //!
 //! A frame has no network of its own: its CSP lets it load only the plugin's files, `navigation`
-//! lets it go nowhere else, and `frame_network` closes what WebKit does over the network without
+//! lets it go nowhere else, and `frame_network` closes what the browser does over the network without
 //! asking either. Until that is closed for a webview, its frames get a page that says why not.
 //!
 //! Every response carries a CSP and `nosniff`. Files also carry
@@ -34,13 +34,45 @@ use tauri::http::header::{
     X_CONTENT_TYPE_OPTIONS,
 };
 use tauri::http::{Method, Request, Response, StatusCode, Uri};
-use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder, Url};
 
 pub const SCHEME: &str = "connect-plugin";
 /// Whether plugin frames can be isolated on this platform (see the module comment).
-pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(target_os = "macos");
+pub const PLUGIN_FRAMES_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// What stands behind a plugin's id in WebView2. Tauri takes a page on such a host for a foreign one,
+/// which may call nothing, and each plugin is a site of its own there, with its own process.
+const LOCAL: &str = ".localhost";
 /// The path prefix of the bundled shim under every plugin.
 pub const HOST_DIR: &str = "__host";
+/// The origin of plugin `id`'s files. wry hands `http://connect-plugin.<host>/…` on as
+/// `connect-plugin://<host>/…`.
+fn origin(id: &str, webview2: bool) -> String {
+    match webview2 {
+        true => format!("http://{SCHEME}.{id}{LOCAL}"),
+        false => format!("{SCHEME}://{id}"),
+    }
+}
+
+/// Whether `url` is the shim page of a plugin, the one document a plugin's frame may show.
+pub fn is_shim(url: &Url, webview2: bool) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let id = match webview2 {
+        true => host
+            .strip_prefix(SCHEME)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(LOCAL)),
+        false => Some(host),
+    };
+    // The whole address, so that no user, port or other scheme gets by.
+    let mut page = url.clone();
+    page.set_query(None);
+    page.set_fragment(None);
+    id.is_some_and(|id| {
+        super::valid_id(id)
+            && page.as_str() == format!("{}/{HOST_DIR}/frame.html", origin(id, webview2))
+    })
+}
+
 /// The policy of every refusal.
 const REFUSED_CSP: &str = "default-src 'none'";
 /// The policy of [`shut`]'s page, whose one script is Connect's.
@@ -79,6 +111,10 @@ const FOLDER_IMAGE_MAX: u64 = 10 << 20;
 
 /// Answers one `connect-plugin` request: a file with the frame headers, or a refusal.
 pub fn serve(req: &Request<Vec<u8>>, roots: &PluginRoots) -> Response<Vec<u8>> {
+    serve_in(req, roots, cfg!(windows))
+}
+
+fn serve_in(req: &Request<Vec<u8>>, roots: &PluginRoots, webview2: bool) -> Response<Vec<u8>> {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return refuse(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -87,7 +123,7 @@ pub fn serve(req: &Request<Vec<u8>>, roots: &PluginRoots) -> Response<Vec<u8>> {
         .path()
         .starts_with(&format!("/{HOST_DIR}/plugin/"))
     {
-        return match folder_image(roots, req.uri()) {
+        return match folder_image(roots, req.uri(), webview2) {
             Some((name, mut body, origin)) => {
                 if req.method() == Method::HEAD {
                     body.clear();
@@ -97,7 +133,7 @@ pub fn serve(req: &Request<Vec<u8>>, roots: &PluginRoots) -> Response<Vec<u8>> {
             None => refuse(StatusCode::NOT_FOUND),
         };
     }
-    let Some(Target { id, origin, path }) = target(req.uri()) else {
+    let Some(Target { id, origin, path }) = target(req.uri(), webview2) else {
         return refuse(StatusCode::NOT_FOUND);
     };
     let body = match path.split_first() {
@@ -125,22 +161,30 @@ struct Target {
     path: Vec<String>,
 }
 
-/// The plugin a URL is addressed to: its host, a valid id, with no user info or port.
-fn plugin_of(uri: &Uri) -> Option<&str> {
+/// The plugin a URL is addressed to: its host, a valid id (in WebView2 with [`LOCAL`] behind it), with
+/// no user info or port.
+fn plugin_of(uri: &Uri, webview2: bool) -> Option<&str> {
     let authority = uri.authority()?;
     // No user info and no port: the authority is the host alone.
     if authority.as_str() != authority.host() {
         return None;
     }
-    let id = authority.host();
+    let id = match webview2 {
+        true => authority.host().strip_suffix(LOCAL)?,
+        false => authority.host(),
+    };
     (uri.scheme_str()? == SCHEME && super::valid_id(id)).then_some(id)
 }
 
 /// `__host/plugin/<id>/folder/<root>/<rel…>`: the file's name and bytes, and the origin it is
 /// served on, when `<id>` is the plugin the URL is addressed to, `<root>` (one encoded segment)
 /// is a folder the user gave it, and `<rel>` a plain path in it to an image of 10 MB at most.
-fn folder_image(roots: &PluginRoots, uri: &Uri) -> Option<(String, Vec<u8>, String)> {
-    let id = plugin_of(uri)?;
+fn folder_image(
+    roots: &PluginRoots,
+    uri: &Uri,
+    webview2: bool,
+) -> Option<(String, Vec<u8>, String)> {
+    let id = plugin_of(uri, webview2)?;
     let rest = uri.path().strip_prefix(&format!("/{HOST_DIR}/plugin/"))?;
     let mut parts = rest.split('/');
     if parts.next()? != id || parts.next()? != "folder" {
@@ -171,11 +215,11 @@ fn folder_image(roots: &PluginRoots, uri: &Uri) -> Option<(String, Vec<u8>, Stri
         return None;
     }
     let body = std::fs::read(&file).ok()?;
-    Some((name, body, format!("{SCHEME}://{id}")))
+    Some((name, body, origin(id, webview2)))
 }
 
-fn target(uri: &Uri) -> Option<Target> {
-    let id = plugin_of(uri)?;
+fn target(uri: &Uri, webview2: bool) -> Option<Target> {
+    let id = plugin_of(uri, webview2)?;
     let path = uri
         .path()
         .strip_prefix('/')?
@@ -184,7 +228,7 @@ fn target(uri: &Uri) -> Option<Target> {
         .collect::<Option<Vec<_>>>()?;
     Some(Target {
         id: id.to_string(),
-        origin: format!("{SCHEME}://{id}"),
+        origin: origin(id, webview2),
         path,
     })
 }
@@ -581,7 +625,7 @@ mod tests {
     }
 
     fn get(roots: &PluginRoots, uri: &str) -> Response<Vec<u8>> {
-        serve(&Request::get(uri).body(Vec::new()).unwrap(), roots)
+        serve_in(&Request::get(uri).body(Vec::new()).unwrap(), roots, false)
     }
 
     fn header<'a>(res: &'a Response<Vec<u8>>, name: &str) -> Option<&'a str> {
@@ -659,7 +703,7 @@ mod tests {
         let post = Request::post("connect-plugin://hello/client.js")
             .body(Vec::new())
             .unwrap();
-        assert_eq!(serve(&post, &f.roots).status(), 405);
+        assert_eq!(serve_in(&post, &f.roots, false).status(), 405);
     }
 
     #[test]
@@ -740,7 +784,7 @@ mod tests {
         let head = Request::head("connect-plugin://hello/client.js")
             .body(Vec::new())
             .unwrap();
-        let res = serve(&head, &f.roots);
+        let res = serve_in(&head, &f.roots, false);
         assert_eq!(res.status(), 200);
         assert!(res.body().is_empty());
     }
@@ -762,19 +806,73 @@ mod tests {
                 &format!("frame-src {SCHEME}:"),
             ]
         );
+        // WebView2 has another form of the address, and nothing else is different.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.windows.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["security"]["csp"].as_str().unwrap(),
+            csp.replace(
+                &format!("frame-src {SCHEME}:"),
+                "frame-src http://*.localhost"
+            )
+        );
     }
 
     #[test]
-    fn plugin_frames_are_refused_off_macos() {
-        // Windows gives a plugin frame the invoke key and Linux isn't verified (R30); nothing is
-        // served off macOS.
-        assert_eq!(PLUGIN_FRAMES_SUPPORTED, cfg!(target_os = "macos"));
+    fn in_webview2_a_plugin_has_a_host_of_its_own() {
         let f = fixture();
-        for uri in [
-            "connect-plugin://hello/client.js",
-            "connect-plugin://hello/__host/frame.html",
+        let get = |url: &str| {
+            let url = url.replace("http://connect-plugin.", "connect-plugin://");
+            serve_in(&Request::get(url).body(Vec::new()).unwrap(), &f.roots, true)
+        };
+        let own = "http://connect-plugin.hello.localhost";
+        for path in ["client.js", "sub/page.js", "__host/frame.html"] {
+            let res = get(&format!("{own}/{path}"));
+            assert_eq!(res.status(), 200, "{path}");
+            let csp = frame_csp(own);
+            assert_eq!(header(&res, "content-security-policy"), Some(csp.as_str()));
+            assert_eq!(header(&res, "access-control-allow-origin"), Some("null"));
+        }
+        let root = encoded(&(f.roots.granted_roots)("hello").unwrap()[0]);
+        let picture = format!("__host/plugin/hello/folder/{root}/Files/chart.png");
+        assert_eq!(get(&format!("{own}/{picture}")).status(), 200);
+        for refused in [
+            // Another plugin's address, and hosts that are nobody's.
+            format!("http://connect-plugin.other.localhost/{picture}"),
+            "http://connect-plugin.hello/client.js".into(),
+            "http://connect-plugin.localhost/hello/client.js".into(),
+            "http://connect-plugin.x.hello.localhost/client.js".into(),
+            "http://connect-plugin.hello.localhost.evil.test/client.js".into(),
+            "http://connect-plugin.hello.localhost:81/client.js".into(),
+            format!("{own}/../secret.txt"),
         ] {
-            let req = Request::get(uri).body(Vec::new()).unwrap();
+            assert_eq!(get(&refused).status(), 404, "{refused}");
+        }
+        // The form of macOS leads nowhere there, nor this one on macOS.
+        let mac = Request::get("connect-plugin://hello/client.js");
+        let mac = serve_in(&mac.body(Vec::new()).unwrap(), &f.roots, true);
+        assert_eq!(mac.status(), 404);
+        let windows = Request::get("connect-plugin://hello.localhost/client.js");
+        let windows = serve_in(&windows.body(Vec::new()).unwrap(), &f.roots, false);
+        assert_eq!(windows.status(), 404);
+    }
+
+    #[test]
+    fn plugin_frames_are_refused_where_they_arent_supported() {
+        // On Linux isolation isn't verified (R30).
+        assert_eq!(
+            PLUGIN_FRAMES_SUPPORTED,
+            cfg!(any(target_os = "macos", windows))
+        );
+        let f = fixture();
+        for path in ["client.js", "__host/frame.html"] {
+            let host = if cfg!(windows) {
+                "hello.localhost"
+            } else {
+                "hello"
+            };
+            let uri = format!("connect-plugin://{host}/{path}");
+            let req = Request::get(&uri).body(Vec::new()).unwrap();
             let res = answer(&req, Some(&f.roots), false, || Ok(()));
             assert_eq!(res.status(), 404, "{uri}");
             assert!(res.body().starts_with(b"Not Found"), "{uri}");

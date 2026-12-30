@@ -50,6 +50,59 @@ pub(crate) fn explorer(path: &std::path::Path, select: bool) -> std::io::Result<
         .map(drop)
 }
 
+/// The arguments `pid` was started with, its program first, as the system has them.
+#[cfg(windows)]
+pub(crate) fn arguments_of(pid: u32) -> std::io::Result<Vec<String>> {
+    use std::io::Error;
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, UNICODE_STRING};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+
+    // A `UNICODE_STRING` and, behind it, the longest text one can have; in `u64`s, to be aligned.
+    let mut room = vec![0u64; (size_of::<UNICODE_STRING>() + usize::from(u16::MAX)) / 8 + 1];
+    let size = u32::try_from(room.len() * 8).expect("a small number");
+    // SAFETY: `room` is as large as the call is told, and the handle is closed right after.
+    let status = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let (kind, to) = (ProcessCommandLineInformation, room.as_mut_ptr().cast());
+        let status = NtQueryInformationProcess(process, kind, to, size, &mut 0);
+        CloseHandle(process);
+        status
+    };
+    // SAFETY: the system has filled in the string, whose text lies in `room` too.
+    let mut line = unsafe {
+        let line = &*room.as_ptr().cast::<UNICODE_STRING>();
+        if status < 0 || line.Buffer.is_null() || line.Length == 0 {
+            return Err(Error::other(format!("no command line ({status:#x})")));
+        }
+        std::slice::from_raw_parts(line.Buffer, usize::from(line.Length) / 2).to_vec()
+    };
+    line.push(0);
+    // SAFETY: `line` ends in 0, and so does each of the `count` texts that come back, in one piece of
+    // memory that is freed once they are copied.
+    unsafe {
+        let mut count = 0;
+        let args = CommandLineToArgvW(line.as_ptr(), &mut count);
+        if args.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let all = (0..usize::try_from(count).unwrap_or(0)).map(|n| {
+            let arg = *args.add(n);
+            let length = (0..).take_while(|i| *arg.add(*i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(arg, length))
+        });
+        let all = all.collect();
+        LocalFree(args.cast());
+        Ok(all)
+    }
+}
+
 /// Ends `pid` and everything it started, blocking until that is done. `pid` must still run:
 /// `taskkill /T` finds the others through it (a `.cmd` shim's `node`, `git.exe`'s own `git`).
 #[cfg(windows)]
@@ -68,6 +121,29 @@ pub(crate) fn kill_tree(pid: u32) {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn the_arguments_of_another_program_are_read_as_it_was_given_them() {
+        // It waits for its next command, so it still runs when it is asked about.
+        let given = ["/d", "/k", "rem", "--a=MAP * ~B", "ü"];
+        let mut child = Command::new("cmd.exe")
+            .args(given)
+            .no_window()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let read = arguments_of(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(read.unwrap()[1..], given);
+        // Its own, too, and none of a program that isn't there.
+        assert_eq!(
+            arguments_of(std::process::id()).unwrap().len(),
+            std::env::args().count()
+        );
+        assert!(arguments_of(u32::MAX - 3).is_err());
+    }
 
     #[test]
     fn explorer_gets_the_quotes_around_the_path_alone() {

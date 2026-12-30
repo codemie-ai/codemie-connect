@@ -1053,12 +1053,24 @@ impl FolderPicker for NativePicker {
             let window = app.get_webview_window("main")?;
             let (tx, rx) = tokio::sync::oneshot::channel();
             app.run_on_main_thread(move || {
-                let saving = rfd::AsyncFileDialog::new()
+                let dialog = rfd::AsyncFileDialog::new()
                     .set_parent(&window)
                     .set_title(&title)
                     .set_file_name(&name)
-                    .set_can_create_directories(true)
-                    .save_file();
+                    .set_can_create_directories(true);
+                // Windows hides a file's ending in this dialog, so who gives it another name leaves the
+                // ending out; the first filter's is put behind it then.
+                #[cfg(windows)]
+                let dialog = match std::path::Path::new(&name).extension() {
+                    Some(ending) => {
+                        let ending = ending.to_string_lossy();
+                        dialog
+                            .add_filter(format!("{} file", ending.to_uppercase()), &[&*ending])
+                            .add_filter("All files", &["*"])
+                    }
+                    None => dialog,
+                };
+                let saving = dialog.save_file();
                 tauri::async_runtime::spawn(async move {
                     let _ = tx.send(saving.await);
                 });

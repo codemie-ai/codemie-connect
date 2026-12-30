@@ -60,6 +60,25 @@ pub struct SmokeRun {
 }
 static PLUGIN_RUN: OnceLock<SmokeRun> = OnceLock::new();
 
+/// Whether this run of the isolation smoke leaves WebView2 its network (`frame_windows`), to show that
+/// the listener hears what arrives: `CODEMIE_PLUGIN_SMOKE_NETWORK=open`, in a debug build on Windows. It
+/// must not pass.
+pub fn network_left_open() -> bool {
+    cfg!(debug_assertions) && isolation_network("open")
+}
+
+/// Whether this run gives WebView2 a rule for only the one address Connect asks for, as somebody else's
+/// could: `CODEMIE_PLUGIN_SMOKE_NETWORK=partial`, on Windows. In a release build too, which CI has:
+/// nothing that decides whether plugin pages open knows of it, and they have to stay shut.
+pub fn network_half_closed() -> bool {
+    isolation_network("partial")
+}
+
+fn isolation_network(value: &str) -> bool {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    cfg!(windows) && is(PLUGIN_SMOKE, "isolation") && is("CODEMIE_PLUGIN_SMOKE_NETWORK", value)
+}
+
 fn isolation_report_path() -> PathBuf {
     std::env::temp_dir().join("connect-plugin-isolation.json")
 }

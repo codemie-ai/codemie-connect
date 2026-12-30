@@ -7,7 +7,7 @@
 //! What Tauri does guarantee on macOS: the invoke key is injected into the main frame only
 //! (`manager/webview.rs`, `for_main_frame_only`); a call without it is dropped. That key, the
 //! frame sandbox and the frame CSP are the barriers. (On Windows wry injects into subframes too,
-//! so plugin frames aren't served there at all; see `protocol`.) A call over the `ipc:` scheme
+//! so `frame_windows` gives Tauri a script that leaves them no key.) A call over the `ipc:` scheme
 //! carries the browser's own `Origin` header, which page script can't set, and `Origin: null` (a
 //! sandboxed frame) is refused before any command runs (`ipc/protocol.rs`).
 //!
@@ -214,6 +214,7 @@ mod tests {
             Some(b"connect-plugin://github"),
             Some(b"connect-plugin://localhost"),
             Some(b"http://connect-plugin.localhost"),
+            Some(b"http://connect-plugin.github.localhost"),
             Some(b"tauri://localhost.evil.test"),
             Some(b"tauri://evil"),
             Some(b"http://tauri.localhost:8080"),
@@ -247,7 +248,7 @@ mod tests {
         }
         for bad in [
             "connect-plugin://github/__host/frame.html",
-            "http://connect-plugin.localhost/github/__host/frame.html",
+            "http://connect-plugin.github.localhost/__host/frame.html",
             "about:blank",
             "https://example.test/",
             "tauri://evil/index.html",

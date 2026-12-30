@@ -411,7 +411,8 @@ mod windows_tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         let old = npm(&d.path().join("old"), "0.16.9");
-        let new = npm(&d.path().join("new"), "0.17.5");
+        // Newer than any real one: the search looks into this computer's own npm folder too.
+        let new = npm(&d.path().join("new"), "9999.0.0");
         let find = |dirs: &[&Path]| {
             let path = std::env::join_paths(dirs).unwrap();
             find_codemie_program_in("codemie-claude", path.to_str().unwrap(), &home, &[])
@@ -422,7 +423,7 @@ mod windows_tests {
         // Connect's own launcher first on the PATH has no version: it runs.
         // The agents Connect installs are found without the PATH, whatever package.json the home
         // folder itself holds.
-        let agents = npm(&home.join(".codemie/agents"), "0.18.0");
+        let agents = npm(&home.join(".codemie/agents"), "9999.1.0");
         std::fs::write(home.join("package.json"), r#"{"name":"mine"}"#).unwrap();
         assert_eq!(find(&[new_dir]), Some(agents));
         let bundled = d.path().join("bundled");

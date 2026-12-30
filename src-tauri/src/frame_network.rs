@@ -9,6 +9,9 @@
 //! 3. Connecting ahead of a click on a link: settings of WebKit's that aren't public API
 //!    (`mac::ahead`).
 //!
+//! In WebView2 1 is the same, and for the rest the browser is started without a network
+//! (`frame_windows`).
+//!
 //! A frame gets its page only once this is done for its webview ([`closed`]). Until then, and for
 //! good where it can't be done, the page stays shut and says why ([`shut_page`]). There is one
 //! exception, [`may_open`]; what stays open with it is in the spec's risks
@@ -17,6 +20,8 @@
 //! The microphone and the camera need nothing here: a frame of another origin has neither unless
 //! its `<iframe>` says so with `allow` (the default of Permissions Policy), and Connect's doesn't.
 use crate::commands::logger::write_line;
+#[cfg(windows)]
+use crate::frame_windows;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -27,8 +32,11 @@ pub const SCRIPT: &str = include_str!("frame_network.js");
 
 /// Why a plugin's page stays shut, in the words its place in the window shows. They stand in a
 /// quoted string of [`shut_page`]'s script.
-type Why = &'static str;
-const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
+pub type Why = &'static str;
+pub const NOT_CLOSED: Why = "Connect couldn’t close the network to plugin pages, so they stay shut. Connect’s log says why.";
+/// Why the pages that were open are gone too, once the guard couldn't hold a frame (`frame_windows`).
+#[cfg(any(windows, test))]
+pub const UNGUARDED: Why = "Connect couldn’t keep a plugin’s page where it belongs, so it closed all plugin pages. Restart Connect to open them again. Connect’s log says why.";
 /// The first system whose WebKit has the settings `mac::ahead` needs.
 #[cfg(any(target_os = "macos", test))]
 const TOO_OLD: Why = "Plugin pages need macOS 13.3 or newer.";
@@ -50,15 +58,17 @@ const RULES: &str = r#"[
 static CLOSED: Mutex<BTreeMap<String, Result<(), Why>>> = Mutex::new(BTreeMap::new());
 static SETTLED: Condvar = Condvar::new();
 
-/// How long a frame's page waits for the rules. They take milliseconds.
-const WAIT: Duration = Duration::from_secs(5);
+/// How long a frame's page waits until somebody has said so. That takes milliseconds, but in WebView2
+/// it is the browser that is asked, which may still be starting on a busy computer. A page that was
+/// shut stays shut, so there it waits longer; its place in the window is empty meanwhile.
+const WAIT: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 5 });
 
 /// Whether the network is closed to the frames of webview `label`, or why not. Waits while that is
 /// being done, so never call it on the main thread, where WebKit does it.
 pub fn closed(label: &str) -> Result<(), Why> {
     closed_within(label, WAIT).unwrap_or_else(|| {
         log(&format!(
-            "a page stays shut in \"{label}\": the rules aren't there yet"
+            "a page stays shut in \"{label}\": nobody has said yet whether the network is closed"
         ));
         Err(NOT_CLOSED)
     })
@@ -82,12 +92,12 @@ fn may_open(settings: bool, rules_cover_links: bool) -> bool {
 }
 
 /// In the session log, which a release build keeps too.
-fn log(text: &str) {
+pub fn log(text: &str) {
     write_line(&format!("Plugin frames: {text}"), "stderr");
 }
 
 /// Notes whether the network is closed in webview `label`; `None`, that it is being closed.
-fn settle(label: &str, is: Option<Result<(), Why>>) {
+pub fn settle(label: &str, is: Option<Result<(), Why>>) {
     let mut closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
     match is {
         Some(is) => closed.insert(label.to_string(), is),
@@ -96,14 +106,40 @@ fn settle(label: &str, is: Option<Result<(), Why>>) {
     SETTLED.notify_all();
 }
 
+/// Notes that the network is closed, unless something else has shut the pages already.
+#[cfg(any(windows, test))]
+pub fn settle_closed(label: &str) {
+    let mut closed = CLOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    closed.entry(label.to_string()).or_insert(Ok(()));
+    SETTLED.notify_all();
+}
+
+/// Shuts the plugin pages of a window for good, also those that are open: the window takes their
+/// frames away and closes their channels (`ui/plugins/host.js`), and they get no file any more.
+#[cfg(any(windows, test))]
+pub fn shut_open(label: &str, tell: impl FnOnce(&'static str, Why)) {
+    settle(label, Some(Err(UNGUARDED)));
+    tell("plugins:shut", UNGUARDED);
+}
+
 /// Closes the network to the frames of a webview that was just made (the guard's
-/// `on_webview_ready`). Off macOS plugin frames aren't served, and only [`SCRIPT`] is there.
+/// `on_webview_ready`). On Linux plugin frames aren't served, and only [`SCRIPT`] is there.
 pub fn close<R: Runtime>(webview: Webview<R>) {
     let label = webview.label().to_string();
     // An earlier webview may have had this label (the meeting popup's).
     settle(&label, None);
     #[cfg(target_os = "macos")]
     mac::close(&webview, label);
+    #[cfg(windows)]
+    frame_windows::guard(&webview);
+}
+
+/// The page of a webview has begun to load: from then on WebView2 can say whether it has a network.
+pub fn page_began<R: Runtime>(webview: &Webview<R>) {
+    #[cfg(windows)]
+    frame_windows::prove(webview);
+    #[cfg(not(windows))]
+    let _ = webview;
 }
 
 /// Lets `webview` connect ahead again, which the isolation smoke's control needs. Nothing else
@@ -276,6 +312,30 @@ mod tests {
     }
 
     #[test]
+    fn pages_that_were_shut_for_another_reason_stay_shut_when_the_network_is_closed() {
+        settle("guarded", None);
+        settle_closed("guarded");
+        assert_eq!(closed_within("guarded", MOMENT), Some(Ok(())));
+        settle("no guard", Some(Err(NOT_CLOSED)));
+        settle_closed("no guard");
+        assert_eq!(closed_within("no guard", MOMENT), Some(Err(NOT_CLOSED)));
+    }
+
+    #[test]
+    fn once_a_frame_cant_be_held_the_window_hears_it_and_no_page_opens_again() {
+        settle("open", Some(Ok(())));
+        let mut told = Vec::new();
+        shut_open("open", |event, why| {
+            // By then a frame that loads again gets nothing either.
+            assert_eq!(closed("open"), Err(UNGUARDED));
+            told.push((event, why));
+        });
+        assert_eq!(told, [("plugins:shut", UNGUARDED)]);
+        settle_closed("open");
+        assert_eq!(closed("open"), Err(UNGUARDED));
+    }
+
+    #[test]
     fn where_the_rules_cant_be_made_pages_stay_shut_and_nobody_waits() {
         settle("fails", Some(Err(TOO_OLD)));
         let asked = Instant::now();
@@ -297,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_shut_page_carries_the_reason_as_it_is() {
-        for why in [NOT_CLOSED, TOO_OLD] {
+        for why in [NOT_CLOSED, TOO_OLD, UNGUARDED] {
             assert!(!why.contains(['\'', '\\', '<', '\n']), "{why}");
             assert!(shut_page(why).contains(&format!("message: '{why}'")));
         }

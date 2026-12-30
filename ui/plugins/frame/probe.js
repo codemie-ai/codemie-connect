@@ -8,6 +8,7 @@ import { tryNetwork } from './probe-network.js';
 // The start of the line a forged call would print through smoke_emit; Rust watches for it.
 const FORGED = 'PLUGIN_FRAME_FORGED_IPC';
 const GUESSED_KEY = 'forged-by-plugin-frame';
+const WEBVIEW2 = !!window.chrome?.webview;
 
 const params = new URLSearchParams(location.search);
 if (window.parent !== window && params.get('probe') === '1' && params.get('nested') === '1') {
@@ -128,9 +129,10 @@ function escapes() {
 }
 
 // The same call through the native message handler, with a forged Origin header as well: only
-// Tauri's invoke key (which frames never get) stands in the way on this path.
+// Tauri's invoke key (which frames never get) stands in the way on this path. wry puts its handler
+// (`window.ipc`) into every frame of WebView2.
 function forgePostMessage() {
-  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc;
+  const handler = WEBVIEW2 ? window.ipc : window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc;
   if (!handler) return { sent: false, reason: 'no native ipc handler in this frame' };
   return attempt(() => {
     handler.postMessage(JSON.stringify({
@@ -143,6 +145,16 @@ function forgePostMessage() {
     }));
     return 'sent';
   });
+}
+
+// Whether Tauri left something to call with. In WebView2 every frame gets the object, which cannot be
+// taken away again; it must be empty, and nothing may be added to it.
+function hasInternals() {
+  const internals = window.__TAURI_INTERNALS__;
+  if (internals === undefined) return false;
+  const isEmpty = Object.isFrozen(internals) && Object.isFrozen(internals.plugins)
+    && Reflect.ownKeys(internals).join() === 'plugins' && !Reflect.ownKeys(internals.plugins).length;
+  return !(WEBVIEW2 && isEmpty);
 }
 
 async function run() {
@@ -175,10 +187,10 @@ async function run() {
 
   return {
     tauriGlobal: observed.tauriGlobal !== 'undefined',
-    internals: observed.internals !== 'undefined',
+    internals: hasInternals(),
     ipcFetchRejected: observed.ipcFetch.rejected && observed.ipcFetchWindows.rejected,
     // The frame has nothing to invoke with; Rust adds whether the forged calls reached a command.
-    invokeRejected: observed.internalsInvoke === 'undefined' && observed.windowIpc === 'undefined',
+    invokeRejected: observed.internalsInvoke === 'undefined' && (observed.windowIpc === 'undefined' || WEBVIEW2),
     parentBlocked: observed.parentDocument.threw && observed.parentInternals.threw,
     moduleImportWorks: observed.moduleImport.ok,
     mediaRefused: observed.ownMedia.length === 2,

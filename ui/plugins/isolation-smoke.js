@@ -13,7 +13,7 @@ export async function runIsolationSmoke(invoke, { runId, doc = document } = {}) 
   try {
     report = await probe(invoke, doc, runId);
   } catch (e) {
-    report = { error: String((e && e.message) || e) };
+    report = { error: String((e && e.message) || e), ...(e?.observed && { observed: e.observed }) };
   }
   let result;
   try {
@@ -31,15 +31,33 @@ const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * What the listener says about the network. `before`, `frames` and `main` are its answers before the
  * frames ran, after them, and after this window tried the same: `heard`, the ways that arrived
  * (`<place>.<way>`), and `names`, how many names WebKit looked up ahead (null where it doesn't
- * count them). The window's part is the control: a listener that hears nothing proves nothing.
+ * count them). The window's part is the control: a listener that hears nothing proves nothing. In
+ * WebView2 (`main.closed`) the window has no network either, so nothing of its own may arrive, and the
+ * control is a run of its own, with the network left open (CODEMIE_PLUGIN_SMOKE_NETWORK=open), or a
+ * part of it (=partial), where the page has to stay shut.
  */
 export function networkVerdict({ before, frames, main, tried }) {
   const arrives = way => main.heard.includes(`main.${way}`);
   return {
     networkTried: ['frame', 'nested'].every(place => ['link', 'click', 'name', 'report'].every(way => tried?.[place]?.[way] === 'tried')),
     networkClosed: main.heard.every(x => x.startsWith('main.')) && !frames.heard.length && frames.names === before.names,
-    networkHeard: ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
+    networkHeard: main.closed ? !main.heard.length
+      : ['peer', 'link', 'click', 'report'].every(arrives) && (main.names === null || main.names > frames.names),
   };
+}
+
+/** Has `frame` say why Connect gave it no page, as the window asks a plugin's (src-tauri/src/frame_shut.html).
+ *  The probe's own page doesn't answer. */
+export function whenShut(frame, tell) {
+  frame.addEventListener('load', () => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      if (data?.type !== 'error') return;
+      port1.close();
+      tell(String(data.message));
+    };
+    frame.contentWindow.postMessage({ type: 'connect' }, '*', [port2]);
+  });
 }
 
 async function probe(invoke, doc, runId) {
@@ -55,6 +73,14 @@ async function probe(invoke, doc, runId) {
       window.removeEventListener('message', onMessage);
       clearTimeout(timer);
       resolve(event);
+    });
+    // What the window itself reaches then says whether that was right.
+    whenShut(frame, async why => {
+      clearTimeout(timer);
+      const mainTried = tryNetwork(before.ports.main, doc);
+      await settle(NAVIGATION_SETTLE_MS);
+      const main = await invoke('smoke_network', { control: false });
+      reject(Object.assign(new Error(`the page stayed shut: ${why}`), { observed: { listener: { before, main, mainTried } } }));
     });
   });
   doc.body.append(frame);
@@ -113,7 +139,7 @@ async function nonShimDocumentRefused(doc) {
 async function postMessageFallback(invoke) {
   const realFetch = window.fetch;
   window.fetch = (input, init) =>
-    String(input?.url || input).startsWith('ipc:')
+    /^(ipc:|http:\/\/ipc\.localhost\/)/.test(String(input?.url || input))
       ? Promise.reject(new TypeError('ipc: blocked for the fallback check'))
       : realFetch(input, init);
   try {
