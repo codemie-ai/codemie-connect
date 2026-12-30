@@ -913,6 +913,7 @@ impl Core {
                     .as_str()
                     .is_some_and(|u| u.starts_with("https://teams."))
                     && e.data["cancelled"].as_bool() != Some(true)
+                    && !meeting_alert::is_leave(e)
             })
             .filter_map(|e| {
                 let start = chrono::DateTime::parse_from_rfc3339(e.data["start"].as_str()?)

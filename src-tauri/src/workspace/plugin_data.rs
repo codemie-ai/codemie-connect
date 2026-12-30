@@ -8,6 +8,7 @@
 //! `plugin_item` (inbox items, deliveries, held messages) and `plugin_widget` (widget data, work
 //! rows). Each one's id starts with `<plugin>:` and its data names the `plugin`.
 use super::ai::{resolve_route, unready_error, wire_name};
+use super::meeting_alert::is_leave;
 use super::reply_context::validate::PlaybookItem;
 use super::{graph, models::*, Core};
 use crate::ai::command::{FolderRun, RunSpec};
@@ -274,12 +275,12 @@ impl Core {
     }
 
     /// The account-bound source records of `kinds` (`message`, `event`) that the active workspace
-    /// shows.
+    /// shows, without leave: it is not a meeting.
     pub(crate) fn plugin_sources_of(&self, kinds: &[&str]) -> Result<Vec<Record>> {
         Ok(self
             .plugin_visible_records(kinds)?
             .into_iter()
-            .filter(|r| r.connection_id.is_some())
+            .filter(|r| r.connection_id.is_some() && !(r.kind == "event" && is_leave(r)))
             .collect())
     }
 
@@ -628,6 +629,36 @@ pub(crate) mod tests {
         // The later one, once its ten minutes have come.
         core.announce_meetings(t + 1800 - 500);
         assert_eq!(heard.of("meeting_soon").len(), 2);
+    }
+
+    #[test]
+    fn leave_is_not_a_meeting_for_the_tray_or_plugins() {
+        for (show_as, meeting) in [("oof", false), ("busy", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+            seed(&core);
+            let heard = Arc::new(Heard::default());
+            core.set_event_sink(heard.clone());
+            let t = now();
+            core.repo()
+                .unwrap()
+                .put_record(&source(
+                    "ev1",
+                    "event",
+                    "calendar:cal-1",
+                    t,
+                    json!({"title": "Vacation", "start": rfc3339(t + 300), "end": rfc3339(t + 2100), "showAs": show_as, "joinUrl": "https://teams.microsoft.com/l/meetup-join/x"}),
+                ))
+                .unwrap();
+            // Asked at the start, so the event is on the same local day near midnight too.
+            let coming = core.teams_coming_up(t + 300, 2);
+            assert_eq!(coming.len() == 1, meeting, "{show_as}: tray");
+            let sources = core.plugin_sources().unwrap();
+            assert_eq!(sources.len() == 1, meeting, "{show_as}: sources");
+            core.announce_meetings(t);
+            let told = heard.of("meeting_soon");
+            assert_eq!(told.len() == 1, meeting, "{show_as}: meeting_soon");
+        }
     }
 
     #[test]

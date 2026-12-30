@@ -391,6 +391,11 @@ pub fn alertable(event: &Record) -> bool {
     teams_link(event).is_some() && attended(event)
 }
 
+/// Vacation, sick leave and other time out of the office: on the calendar, but not a meeting.
+pub fn is_leave(event: &Record) -> bool {
+    event.data["showAs"] == "oof"
+}
+
 /// Whether a calendar event is a meeting the person may be in: not cancelled, declined,
 /// all-day or out of office (leave).
 pub fn attended(event: &Record) -> bool {
@@ -398,7 +403,7 @@ pub fn attended(event: &Record) -> bool {
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    d["allDay"] != true && d["showAs"] != "oof" && d["cancelled"] != true && !declined
+    d["allDay"] != true && !is_leave(event) && d["cancelled"] != true && !declined
 }
 
 /// Whether someone other than the person (`me`, their address) is in `event`: an attendee who

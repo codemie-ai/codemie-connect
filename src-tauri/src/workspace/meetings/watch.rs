@@ -3,7 +3,7 @@
 use super::model::{MeetingRecord, MeetingState};
 use super::record::has_link;
 use super::transcripts::STOP_AFTER;
-use crate::workspace::{graph, models::*, repository::Repository};
+use crate::workspace::{graph, meeting_alert::is_leave, models::*, repository::Repository};
 use serde::{Deserialize, Serialize};
 
 /// The cursor resource, one per account.
@@ -70,14 +70,18 @@ pub const SYNC_WAIT: i64 = 30 * 60;
 /// `watchedAt` is written at most this often.
 const WRITE_EVERY: i64 = 60;
 
-/// A Teams meeting worth asking Teams about, whenever: a join link, not declined, cancelled or
-/// all-day.
+/// A Teams meeting worth asking Teams about, whenever: a join link, not declined, cancelled,
+/// all-day or out of office.
 pub fn teams_meeting(event: &Record) -> bool {
     let d = &event.data;
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    has_link(event) && d["allDay"] != true && d["cancelled"] != true && !declined
+    has_link(event)
+        && d["allDay"] != true
+        && !is_leave(event)
+        && d["cancelled"] != true
+        && !declined
 }
 
 /// Whether a meeting was missed in `span`, caught up at `now`: a Teams meeting whose check
@@ -209,6 +213,22 @@ mod tests {
             at,
             count: 1,
         }
+    }
+
+    #[test]
+    fn leave_with_a_teams_link_is_not_a_teams_meeting() {
+        let event = |show_as: &str| Record {
+            id: "ev".into(),
+            kind: "event".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: None,
+            source: "calendar:cal-1".into(),
+            revision: "v1".into(),
+            updated_at: 0,
+            data: json!({"showAs": show_as, "joinUrl": "https://teams.microsoft.com/l/meetup-join/x"}),
+        };
+        assert!(!teams_meeting(&event("oof")));
+        assert!(teams_meeting(&event("busy")));
     }
 
     #[test]

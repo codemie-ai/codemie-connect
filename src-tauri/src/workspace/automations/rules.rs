@@ -1313,7 +1313,10 @@ fn active_calendar_event(e: &Record) -> bool {
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    d["allDay"] != true && d["showAs"] != "oof" && d["cancelled"] != true && !declined
+    d["allDay"] != true
+        && !crate::workspace::meeting_alert::is_leave(e)
+        && d["cancelled"] != true
+        && !declined
 }
 
 /// Calendar events whose start falls in `(now, now + max_lead_secs]`: not all-day, out of office, cancelled or declined.
