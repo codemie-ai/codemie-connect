@@ -1,0 +1,190 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "All findings fixed; user approved the fix diff"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all for CR-001..CR-004"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "All findings fixed; user approved the fix diff"
+    }
+  ],
+  "reviewed_head": "a5ad3269366f6a6aabf48c1c8cf2b5ea7691e11c",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "The task form's meeting picker still offers leave records, sources_changed names leave events plugins cannot read, and two commit subjects exceed the 100-character rule. 4 findings (1 advisory), 0 deferred, 1 dismissed; blind and verification-gap were not part of the balanced profile.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "commit 7f330bfd",
+      "title": "Two commit subjects exceed 100 characters",
+      "problem": "The subjects of 7f330bfd (116 characters) and c1e55c51 (105) break git-workflow.md Commit Message Format R1 and commitlint subject-max-length.",
+      "impact": "A documented commit-format rule is unmet, and no CI job rejects these commits because only the PR title is linted.",
+      "recommendation": "Reword the subjects of 7f330bfd and c1e55c51 to 100 characters or fewer, for example by shortening the trailing (check-leave-not-meeting task N) suffix, and keep the PR title within the same limit.",
+      "status": "fixed",
+      "fix": {
+        "change": "reworded c1e55c51 and 7f330bfd (history rewrite, tree unchanged); all 8 subjects are now at most 83 characters",
+        "test": "git log --format=%s main..HEAD"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/plugin_data.rs",
+      "line": 432,
+      "title": "sources_changed announces unreadable leave events",
+      "problem": "plugin_sources_of now drops leave events, but after_sync_round still filters only on connection_id, so sources_changed lists leave event ids. An event that turns into leave is reported as changed, not removed.",
+      "impact": "A plugin listening to sources_changed that looks up such an id gets not_found, and keeps any former meeting it already holds.",
+      "recommendation": "In after_sync_round, apply the same leave filter as plugin_sources_of, `.filter(|rec| rec.connection_id.is_some() && !(rec.kind == \"event\" && is_leave(rec)))`, and report ids that became leave in `removed`.",
+      "status": "fixed",
+      "fix": {
+        "change": "after_sync_round lists leave events in removed, not changed",
+        "test": "plugin_data::tests::leave_events_are_told_as_removed_sources"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/tasks-controller.js",
+      "line": 343,
+      "title": "Task meeting picker still offers leave records",
+      "problem": "The new-task 'From a meeting' picker takes every record with kind 'meeting' with no leave or content check, including a leave record that holds only settings.",
+      "impact": "Leave is still offered as a meeting to attach a task to, so the requirement that leave is not treated as a meeting anywhere is only partly met.",
+      "recommendation": "Filter the picker's records through the event: keep a meeting record with no matching event, otherwise require `isListed(event.data, record)` from meetings-model.js; add a case for a settings-only leave record.",
+      "status": "fixed",
+      "fix": {
+        "change": "New task meeting picker skips records of leave events without content (isListed)",
+        "test": "tasks-controller.test.mjs: the New task meeting picker offers leave only while its record holds something to keep"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-today.js",
+      "line": 314,
+      "title": "Up next says tomorrow is empty despite leave",
+      "problem": "tomorrowFirst now skips leave, so when tomorrow's only timed events are leave the card says 'Nothing scheduled tomorrow morning either.'",
+      "impact": "Narrow trigger (no meeting left today and only timed leave tomorrow); the text is slightly wrong, and the leave stays on the calendar.",
+      "recommendation": "Say 'No meetings tomorrow morning.' when tomorrow has timed entries but no meeting.",
+      "status": "fixed",
+      "fix": {
+        "change": "Up next says 'No meetings tomorrow morning.' when tomorrow holds only leave",
+        "test": "workspace.test.mjs: Up next does not call tomorrow empty when it holds only leave"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Leave (showAs oof) is not counted or treated as a meeting anywhere in the app",
+      "status": "partial",
+      "notes": "Filtered in most surfaces; the task form's 'From a meeting' picker still lists leave meeting records (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AI briefs still see timed leave, labelled out of office and not as a meeting",
+      "status": "pass",
+      "notes": "LEAVE_STATUS in calendar sections and explained in the system prompt; covered by a test"
+    },
+    {
+      "kind": "spec",
+      "item": "Leave stays visible on calendar and schedule and blocks free time; real meetings unaffected",
+      "status": "pass",
+      "notes": "Today keeps leave in timed and free slots; new filters match only showAs oof"
+    },
+    {
+      "kind": "spec",
+      "item": "A record with real recorded content stays reachable even if its event is leave",
+      "status": "pass",
+      "notes": "isListed/hasContent in the UI and has_content in analytics agree"
+    },
+    {
+      "kind": "spec",
+      "item": "Deliberately unchanged: autopilot 'pause in calls' still treats timed leave as a call",
+      "status": "pass",
+      "notes": "twin/engine.rs is not touched"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "All 5 subjects use Conventional Commit form; 2 exceed the 100 character limit (7f330bfd is 116, c1e55c51 is 105)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "guide absent: .ai-run/guides/standards/code-quality.md is not in the repo and no ref was passed"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide absent: .ai-run/guides/security/security-practices.md is not in the repo; no concrete security issue seen in the changed source hunks"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "The task form's meeting picker still offers leave records, sources_changed names leave events plugins cannot read, and two commit subjects exceed the 100-character rule. 4 findings (1 advisory), 0 deferred, 1 dismissed; blind and verification-gap were not part of the balanced profile.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

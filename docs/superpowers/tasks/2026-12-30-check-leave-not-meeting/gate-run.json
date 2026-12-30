@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "branch": "fix/leave-not-counted-as-meeting",
+  "head": "a5ad3269366f6a6aabf48c1c8cf2b5ea7691e11c",
+  "runner": "custom",
+  "started_at": "2026-12-30T22:03:46Z",
+  "completed_at": "2026-12-30T22:07:27Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1681,
+      "command": "make fmt-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9515,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "First run failed (exit 2, unnecessary_lazy_evaluations); guide auto-fix 'make lint-fix' rewrote src-tauri/src/workspace/analytics/app.rs and meetings/sources.rs, left uncommitted. PASS holds for HEAD plus those edits, not for HEAD alone."
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 135658,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "node:test 1808 pass, 0 fail, 4 skipped (one needs CONNECT_ECHO_PLUGINS_DIR). cargo lib tests: 2441 passed, 7 failed, 20 ignored; later cargo test targets did not run. Ran with the auto-fix edits in the tree. The shown assertions got /opt/homebrew/bin paths where a temp-dir path was expected."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 6220,
+      "command": "make build",
+      "exit_code": 2,
+      "notes": "Step 4/5: 'error: no such command: `tauri`' (Tauri CLI not installed for cargo). Skip-if not applied because tests did not verify the change. App and DMG were not built."
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification."
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "notes": "CI job Security (shared reusable-secrets-detection workflow) not run: gitleaks and trufflehog not installed. Install the scanner that workflow uses to run it locally."
+    },
+    {
+      "id": "isolation-smoke",
+      "source": "ci",
+      "status": "SKIPPED",
+      "notes": "CI plugin isolation smoke needs the built app, and build failed. Install the Tauri CLI, build, then run with CODEMIE_PLUGIN_SMOKE=isolation."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "SKIPPED",
+      "notes": "No PR title to lint and commitlint not installed (no node_modules/.bin); CI settles it."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "Scans GitHub Actions workflows only; diff does not touch them."
+    },
+    {
+      "id": "windows",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "CI job Lint & Tests (Windows) needs a Windows runner."
+    }
+  ],
+  "failures": {
+    "test": "---- ai::discover::tests::find_program_in_extra_dirs_and_newest_nvm stdout ----\n\nthread 'ai::discover::tests::find_program_in_extra_dirs_and_newest_nvm' (14746865) panicked at src/ai/discover.rs:215:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/claude\")\n right: Some(\"/var/folders/tz/ssjdzpzd5wl12cx8shgqb3800000gn/T/.tmpOlmmmL/.nvm/versions/node/v22.3.0/bin/claude\")\n\n---- ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first stdout ----\n\nthread 'ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first' (14746864) panicked at src/ai/discover.rs:294:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie-claude\")\n right: Some(\"/var/folders/tz/ssjdzpzd5wl12cx8shgqb3800000gn/T/.tmpnAuqdr/.codemie/agents/bin/codemie-claude\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude stdout ----\n\nthread 'ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude' (14746874) panicked at src/ai/runner.rs:1115:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie-claude\")\n right: Some(\"/var/folders/tz/ssjdzpzd5wl12cx8shgqb3800000gn/T/.tmprFlVwN/.codemie/agents/bin/codemie-claude\")\n\n---- ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked stdout ----\n\nthread 'ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked' (14746863) panicked at src/ai/discover.rs:379:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie\")\n right: Some(\"/var/folders/tz/ssjdzpzd5wl12cx8shgqb3800000gn/T/.tmpFpV7BB/bin-dir/codemie\")\n\n---- plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins stdout ----\n\nthread 'plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins' (14751488) panicked at src/plugins/services/scripts.rs:1646:9:\nassertion `left == right` failed\n  left: Some(\"/opt/homebrew/bin/codemie\")\n right: Some(\"/var/folders/tz/ssjdzpzd5wl12cx8shgqb3800000gn/T/.tmpIYlvZy/home/Library/Application Support/CodeMie/runtime/cli/node_modules/.bin/codemie\")\n\n\nfailures:\n    ai::discover::tests::a_codemie_copy_without_a_readable_version_is_not_ranked\n    ai::discover::tests::a_newer_codemie_copy_wins_over_an_older_one_found_first\n    ai::discover::tests::find_program_in_extra_dirs_and_newest_nvm\n    ai::discover::tests::the_first_codemie_copy_stays_unless_another_is_known_newer\n    ai::profiles::tests::detects_native_and_codemie_states_and_caches\n    ai::runner::tests::a_codemie_run_starts_the_newest_codemie_claude\n    plugins::services::scripts::tests::runtime_cli_dir_is_searched_so_newer_managed_codemie_wins\n\ntest result: FAILED. 2441 passed; 7 failed; 20 ignored; 0 measured; 0 filtered out; finished in 91.54s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101",
+    "build": "\u001b[36m==> [3/5] Smoke-testing the staged CLI\u001b[0m\n    codemie --version -> \n\ud83d\udd04 Running 12 migration(s)...\n\n[001-config-rename] Rename config.json to codemie-cli.config.json\n\u2298 Skipped: no-old-config\n\n[002-consolidate-sessions] Consolidate session storage under ~/.codemie/sessions/\n\u2298 Skipped: no-old-sessions\n\n[003-remove-hooks-node] Remove legacy hooks configuration from ~/.gemini/settings.json\n\u2298 Skipped: file-not-found\n\n[004-skills-assistants-top-level] Move codemieSkills and codemieAssistants from profile-level to top-level config\n\u2298 Skipped: undefined\n\n[005-skill-slug-format] Update skill directory slugs to include project/scope suffix for uniqueness\n\u2298 Skipped: undefined\n\n[006-resolve-hook-command-paths] Rewrite installed Claude/Gemini hook commands to the absolute codemie path\n\u2298 Skipped: nothing-to-rewrite\n\n[007-decouple-provider-workspace-config] Decouple repo/tooling-context fields from ProviderProfile into a scope-level WorkspaceConfig\n\u2298 Skipped: undefined\n\n[008-repair-hook-shell-and-stale-paths] Repair installed hook commands: missing codemie paths and PowerShell call operator\n\u2298 Skipped: nothing-to-rewrite\n\n[009-raise-otlp-prompt-hook-timeout] Raise the installed claude-code-otlp UserPromptSubmit hook timeout for the SSO sign-in wait\n\u2298 Skipped: no-settings\n\n[010-clear-cloned-profile-identity] Clear CodeMie identity cloned onto every global profile by the reverted #701 migration\n\u2298 Skipped: pr701-not-applied\n\n[011-localize-otlp-hook-commands] Rewrite installed claude-code-otlp hook commands to the absolute codemie path\n\u2298 Skipped: no-settings\n\n[012-heal-gemini-hook-cmd-shim] Rewrite installed Gemini hook commands to the codemie .cmd shim on Windows\n\u2298 Skipped: not-windows\n\n0.17.5\n\n\u001b[36m==> [4/5] Building .app and DMG via Tauri\u001b[0m\nerror: no such command: `tauri`\n\nhelp: view all installed commands with `cargo --list`\nhelp: find a package to install `tauri` with `cargo search cargo-tauri`\n\n[build] cargo tauri build failed\nmake: *** [build] Error 1"
+  }
+}
